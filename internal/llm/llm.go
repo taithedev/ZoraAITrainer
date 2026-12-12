@@ -2,11 +2,11 @@ package llm
 
 import (
 	_ "embed"
+	"context"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"time"
 )
@@ -31,7 +31,7 @@ func candidates(goos, override string) []interpreter {
 
 func resolve() (interpreter, error) {
 	var failures []string
-	for _, p := range candidates(runtime.GOOS, os.Getenv("ZORA_PYTHON")) {
+	for _, p := range runtimeCandidates() {
 		path, err := exec.LookPath(p.name)
 		if err != nil {
 			failures = append(failures, p.name+": not found")
@@ -39,16 +39,19 @@ func resolve() (interpreter, error) {
 		}
 		p.name = path
 		args := append(append([]string{}, p.args...), "-c", "import sys; assert sys.version_info >= (3,10); import torch; print(sys.executable)")
-		out, err := exec.Command(p.name, args...).CombinedOutput()
+		ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+		out, err := exec.CommandContext(ctx, p.name, args...).CombinedOutput()
+		cancel()
 		if err == nil {
 			return p, nil
 		}
 		failures = append(failures, strings.Join(append([]string{p.name}, p.args...), " ")+": "+strings.TrimSpace(string(out)))
 	}
-	return interpreter{}, fmt.Errorf("no working Python 3.10+ with PyTorch found. Install PyTorch for your Python interpreter or set ZORA_PYTHON to its executable path. Windows: py -3.12 -m pip install torch. Details: %s", strings.Join(failures, "; "))
+	return interpreter{}, fmt.Errorf("no working Python 3.10+ with PyTorch found. Run Zora Runtime Setup (or zora llm setup), or set ZORA_PYTHON to an existing compatible Python executable. Details: %s", strings.Join(failures, "; "))
 }
 
 func Run(args ...string) error {
+	if len(args)>0 && args[0]=="setup" { return setup(args[1:]...) }
 	stop := make(chan struct{})
 	done := make(chan struct{})
 	go func() {

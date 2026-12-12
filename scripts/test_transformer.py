@@ -49,6 +49,14 @@ with tempfile.TemporaryDirectory() as d:
     assert torch.load(target,map_location='cpu',weights_only=True)['step']==1
     print('Checkpoint retry, stale temporary isolation, and recovery passed.')
 
+assert backend.device_for('cpu').type == 'cpu'
+with patch.object(torch.cuda, 'is_available', return_value=False), patch.object(torch.backends.mps, 'is_available', return_value=False):
+    if hasattr(torch, 'xpu'):
+        with patch.object(torch.xpu, 'is_available', return_value=False):
+            assert backend.device_for('auto').type == 'cpu'
+    else:
+        assert backend.device_for('auto').type == 'cpu'
+
 with tempfile.TemporaryDirectory() as d:
     root = Path(d)
     sample = root / 'sample.txt'

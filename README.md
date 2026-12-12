@@ -21,7 +21,7 @@ Auto batch sizing estimates a CUDA batch and probes forward/backward memory; it 
 
 ## Transformer mode
 
-Install Python 3.10+ and PyTorch 2.2+ using the appropriate installation command at https://pytorch.org/get-started/locally/ (choose CUDA for a supported NVIDIA GPU). The Go executable embeds the Python engine; set `ZORA_PYTHON` to your Python executable if necessary. The legacy Go trainer requires neither Python nor PyTorch.
+Run `zora llm setup` (or select Runtime Setup in Advanced Commands) to create an isolated CPU PyTorch and NumPy runtime with an existing Python 3.10+ installation. Python 3.12 is recommended. For GPU support, use an existing compatible environment via `ZORA_PYTHON`, or supply an official wheel index with `zora llm setup --index-url URL` on supported platforms. Intel macOS uses PyTorch 2.2.2. Existing compatible system runtimes take priority. Alternatively, install Python 3.10+ and PyTorch 2.2+ using the appropriate installation command at https://pytorch.org/get-started/locally/ (choose CUDA for a supported NVIDIA GPU). The Go executable embeds the Python engine; set `ZORA_PYTHON` to your Python executable if necessary. The legacy Go trainer requires neither Python nor PyTorch.
 
 Run the binary and choose Prepare Dataset to prepare a text/code dataset, or type Transformer Train and Transformer Generate for advanced checkpoint operations. Or use the CLI (replace `zora` with your executable path):
 
@@ -34,7 +34,7 @@ zora llm train --data dataset.bin --output model.pt --resume model.pt --steps 10
 
 Use `zora llm train --help` for options. The number of steps is additional steps per run; resume restores weights, optimizer and step counter. Use an appropriate dataset and preserve backups of checkpoints. Dataset preparation streams recognized text/source files to disk; JSON/CSV files are treated as raw text, not parsed conversations. Only include data you have permission to use; remove secrets and private data before importing.
 
-The engine is a decoder-only transformer with causal attention, learned positions, residual connections, layer normalization, tied byte embeddings, AdamW, gradient accumulation, optional CUDA BF16, checkpointing, and autoregressive generation. CPU, CUDA and Apple MPS are selected automatically when supported. No fixed dataset size, layer count, width, context, or training-step cap in transformer mode. The byte vocabulary has 256 entries by design. Disk-backed random sampling does not load the entire corpus into RAM. A rotating flower marks live progress along with actual loss, perplexity, throughput and CUDA memory usage.
+The engine is a decoder-only transformer with causal attention, learned positions, residual connections, layer normalization, tied byte embeddings, AdamW, gradient accumulation, optional CUDA BF16, checkpointing, and autoregressive generation. CUDA (including compatible ROCm builds), Apple MPS, Intel XPU and CPU are selected automatically when available; accelerator attention probes fall back to CPU if they fail. GPU support requires compatible PyTorch builds and drivers. A successful probe does not guarantee sufficient memory or support for every training operation. No fixed dataset size, layer count, width, context, or training-step cap in transformer mode. The byte vocabulary has 256 entries by design. Disk-backed random sampling does not load the entire corpus into RAM. A rotating flower marks live progress along with actual loss, perplexity, throughput and CUDA memory usage.
 
 This is a foundational pretraining engine, not a production-scale distributed training framework. No multi-GPU distributed training, pretrained model import, BPE tokenization, LoRA, chat instruction tuning, or GGUF export yet. Large configurations may exhaust memory; train small models first. Checkpoints are PyTorch files, not compatible with Ollama. Use only trusted checkpoints. Per-step loss is training loss, not held-out evaluation. A model trained on a tiny corpus will not be a competent assistant. CPU/MPS/CUDA speed depends on the hardware.
 
@@ -44,7 +44,7 @@ Named legacy commands under Advanced Commands retain the v3 lightweight offline 
 
 ## Build & releases
 
-Go 1.23+: `go test ./...` then `go build -o ZoraAITrainer ./cmd/zora`. The release workflow runs on each main-branch push and publishes six cross-platform binaries with checksums after successful tests. Binaries are unsigned.
+Go 1.23+: `go test ./...` then `go build -o ZoraAITrainer ./cmd/zora`. The release workflow runs on each main-branch push and publishes six cross-platform binaries with checksums after successful tests, including native CPU regression jobs on Windows x64, macOS Intel/Apple Silicon, Linux x64 and Linux ARM64. Windows ARM64 is cross-built; native PyTorch availability varies. Binaries are unsigned.
 
 
 ## Model Studio 4.5

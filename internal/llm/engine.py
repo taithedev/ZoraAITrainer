@@ -19,14 +19,30 @@ FORMATS = set('txt md json jsonl csv tsv py go rs cs c cpp h hpp js ts jsx tsx j
 SKIP = {'.git', 'node_modules', 'bin', 'obj', 'target', 'dist', '__pycache__', 'venv', '.venv'}
 
 def device_for(name):
-    if name != 'auto':
-        d = torch.device(name)
-        if d.type == 'cuda' and not torch.cuda.is_available():
-            raise ValueError('CUDA unavailable: install CUDA PyTorch and update NVIDIA drivers')
-        if d.type == 'mps' and not torch.backends.mps.is_available():
-            raise ValueError('Apple Metal unavailable')
+    mps = getattr(torch.backends, 'mps', None)
+    supported = {'cuda': torch.cuda.is_available(), 'mps': bool(mps and mps.is_available()), 'cpu': True}
+    xpu = getattr(torch, 'xpu', None)
+    if xpu is not None:
+        supported['xpu'] = xpu.is_available()
+
+    def probe(d):
+        if not supported.get(d.type, False):
+            raise ValueError(f'{d} unavailable; install compatible PyTorch and device drivers or use --device cpu')
+        if d.type != 'cpu':
+            with torch.inference_mode(False), torch.enable_grad():
+                q = torch.randn(1, 2, 8, 8, device=d, requires_grad=True)
+                F.scaled_dot_product_attention(q, q, q, is_causal=True).sum().backward()
         return d
-    return torch.device('cuda' if torch.cuda.is_available() else 'mps' if torch.backends.mps.is_available() else 'cpu')
+
+    if name != 'auto':
+        return probe(torch.device(name))
+    for candidate in ('cuda', 'mps', 'xpu'):
+        if supported.get(candidate):
+            try:
+                return probe(torch.device(candidate))
+            except (RuntimeError, NotImplementedError, ValueError) as exc:
+                print(f'DEVICE | {candidate} probe failed; trying fallback: {exc}', file=sys.stderr, flush=True)
+    return torch.device('cpu')
 
 class Block(nn.Module):
     def __init__(self, width, heads):
@@ -154,7 +170,7 @@ def doctor(a):
         free,total=torch.cuda.mem_get_info(d)
         print(f'GPU {torch.cuda.get_device_name(d)} | free {free/2**30:.2f} / {total/2**30:.2f} GiB | BF16 {torch.cuda.is_bf16_supported()}',flush=True)
     elif d.type=='cpu':
-        print('CPU mode. CUDA or Metal PyTorch is required for GPU training.',flush=True)
+        print('CPU mode. Compatible CUDA, ROCm, Metal or Intel XPU PyTorch is required for GPU training.',flush=True)
 
 def perplexity(loss):
     return math.exp(loss) if loss < math.log(sys.float_info.max) else float('inf')
@@ -180,11 +196,11 @@ def train(a):
     d=device_for(a.device)
     configure(d,a.threads)
     config=dict(context=a.context,width=a.width,heads=a.heads,layers=a.layers)
-    state=load(a.resume,d) if a.resume else None
+    state=load(a.resume,'cpu') if a.resume else None
     if state: config=state['config']
     print('✿ LOAD | allocating transformer weights',flush=True)
     model=Transformer(**config).to(d)
-    opt=torch.optim.AdamW(model.parameters(),lr=a.lr, fused=(d.type=='cuda'))
+    opt=torch.optim.AdamW(model.parameters(),lr=a.lr, fused=(d.type=='cuda' and torch.version.hip is None))
     step=0
     stat=Path(a.data).stat()
     signature=dict(path=str(Path(a.data).resolve()),size=stat.st_size,mtime=stat.st_mtime_ns)
@@ -193,7 +209,7 @@ def train(a):
         model.load_state_dict(state['model']); opt.load_state_dict(state['optimizer']); step=state['step']
         for group in opt.param_groups:
             group['lr']=a.lr
-            group['fused']=(d.type=='cuda')
+            group['fused']=(d.type=='cuda' and torch.version.hip is None)
         previous=state.get('metadata',{})
         if previous.get('dataset')==signature and best_path(a.output).is_file():
             metadata['best_validation']=previous.get('best_validation')
@@ -206,7 +222,7 @@ def train(a):
             free,_=torch.cuda.mem_get_info(d)
             estimate=max(1,context*config['width']*config['layers']*96)
             batch_size=max(1,min(128,int(free*0.22/estimate)))
-        else: batch_size=8 if d.type=='cpu' else 16
+        else: batch_size=max(1,min(8, 2_000_000 // max(1,context*config['width']*config['layers'])))
     print(f'ZORA / TRANSFORMER | {d} | {sum(p.numel() for p in model.parameters()):,} parameters | context {context} | batch {batch_size} | CPU threads {torch.get_num_threads()} | precision {"BF16" if bf16 else "FP32/TF32"}',flush=True)
     if d.type=='cuda':
         print(f'GPU | {torch.cuda.get_device_name(d)}',flush=True)
@@ -394,7 +410,7 @@ def project(a):
 def generate(a):
     if a.tokens < 1 or not math.isfinite(a.temperature) or a.temperature < 0 or not 0<=a.top_k<=256 or a.seed<0: raise ValueError('Invalid generation settings')
     torch.manual_seed(a.seed)
-    d=device_for(a.device); state=load(a.model,d); m=Transformer(**state['config']).to(d); m.load_state_dict(state['model']); m.eval()
+    d=device_for(a.device); state=load(a.model,'cpu'); m=Transformer(**state['config']).to(d); m.load_state_dict(state['model']); m.eval()
     ids=list(a.prompt.encode('utf-8')) or [10]; start=len(ids)
     for _ in range(a.tokens):
         x=torch.tensor([ids[-m.context:]],device=d)

@@ -194,6 +194,9 @@ func Run() {
 		case "19":
 			folder := paths.Clean(in.Ask("AI project folder: "))
 			if folder != "" && !in.Done { if e := llm.Run("project-inspect", folder); e != nil { ui.Error(e) } }
+		case "runtime-setup":
+			fmt.Println("Installs PyTorch and NumPy into a private environment. Requires internet and disk space.")
+			if strings.EqualFold(in.Ask("Install CPU runtime? [y/N]: "), "y") { if e:=llm.Run("setup"); e!=nil { ui.Error(e) } }
 		case "18":
 			if e := llm.Run("doctor"); e != nil { ui.Error(e) }
 		case "1":

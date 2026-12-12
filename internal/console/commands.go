@@ -22,6 +22,7 @@ var commands = []Command{
 	{"09","Model Studio","Inspect the selected model","inspect",[]string{"studio","inspect","details"}},
 	{"10","Exit","Close Zora","exit",[]string{"exit","quit","00"}},
 	{"11","Advanced Commands","List optional and legacy commands","advanced",[]string{"advanced","help"}},
+	{"","Runtime Setup","Install a private Python/PyTorch runtime","runtime-setup",[]string{"setup","install runtime"}},
 	{"","Legacy Import","Create a small CPU model","1",[]string{"legacy create"}},
 	{"","Legacy Train","Train the small CPU model","2",nil},
 	{"","Legacy Generate","Generate with a small CPU model","3",nil},
