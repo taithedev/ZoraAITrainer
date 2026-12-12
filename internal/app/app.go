@@ -15,6 +15,7 @@ import (
 	"zora/internal/input"
 	"zora/internal/interrupt"
 	"zora/internal/languages"
+	"zora/internal/llm"
 	"zora/internal/logpath"
 	"zora/internal/model"
 	"zora/internal/paths"
@@ -28,6 +29,13 @@ import (
 )
 
 func Run() {
+	if len(os.Args) > 1 && os.Args[1] == "llm" {
+		if err := llm.Run(os.Args[2:]...); err != nil {
+			ui.Error(err)
+			os.Exit(1)
+		}
+		return
+	}
 	if cliargs.Handle() {
 		return
 	}
@@ -162,6 +170,53 @@ func Run() {
 			fmt.Printf("%s | Unknown tokens %.2f%% (fixed vocabulary)\n", r.Summary(), coverage.Unknown(ids))
 		case "10":
 			fmt.Println(strings.Join(languages.All(), ", "))
+		case "12":
+			source := askPath()
+			if source == "" {
+				break
+			}
+			out := paths.Clean(in.Ask("Prepared dataset path [dataset.bin]: "))
+			if out == "" {
+				out = "dataset.bin"
+			}
+			if e := llm.Run("prepare", source, out); e != nil {
+				ui.Error(e)
+			}
+		case "13":
+			data := paths.Clean(in.Ask("Prepared dataset path: "))
+			if data == "" {
+				break
+			}
+			output := paths.Clean(in.Ask("Checkpoint path [model.pt]: "))
+			if output == "" {
+				output = "model.pt"
+			}
+			args := []string{"train", "--data", data, "--output", output}
+			resume := paths.Clean(in.Ask("Resume checkpoint (blank for new model): "))
+			if resume != "" {
+				args = append(args, "--resume", resume)
+			}
+			for _, f := range []struct{ k, d string }{{"context", "128"}, {"width", "128"}, {"heads", "4"}, {"layers", "4"}, {"batch", "4"}, {"steps", "1000"}, {"accumulate", "1"}, {"lr", "0.0003"}, {"device", "auto"}} {
+				v := in.Ask(f.k + " [" + f.d + "]: ")
+				if v != "" {
+					args = append(args, "--"+f.k, v)
+				}
+			}
+			if in.Done {
+				return
+			}
+			if e := llm.Run(args...); e != nil {
+				ui.Error(e)
+			}
+		case "14":
+			path := paths.Clean(in.Ask("Transformer checkpoint: "))
+			if path == "" {
+				break
+			}
+			prompt := in.Ask("Prompt: ")
+			if e := llm.Run("generate", "--model", path, "--prompt", prompt); e != nil {
+				ui.Error(e)
+			}
 		case "11":
 			if m == nil {
 				fmt.Println("No model.")

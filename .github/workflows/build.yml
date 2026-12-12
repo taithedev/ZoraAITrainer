@@ -9,6 +9,15 @@ concurrency:
   group: release-${{ github.ref }}
   cancel-in-progress: false
 jobs:
+  transformer-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
+      - run: python scripts/test_transformer.py
   build:
     strategy:
       matrix:
@@ -28,13 +37,13 @@ jobs:
       - run: go test ./...
       - run: |
           mkdir -p dist
-          GOOS=${{ matrix.os }} GOARCH=${{ matrix.arch }} CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X zora/internal/edition.Version=3.0.${GITHUB_RUN_NUMBER}" -o dist/ZoraAITrainer-${{ matrix.os }}-${{ matrix.arch }}${{ matrix.suffix }} ./cmd/zora
+          GOOS=${{ matrix.os }} GOARCH=${{ matrix.arch }} CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X zora/internal/edition.Version=4.0.${GITHUB_RUN_NUMBER}" -o dist/ZoraAITrainer-${{ matrix.os }}-${{ matrix.arch }}${{ matrix.suffix }} ./cmd/zora
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.os }}-${{ matrix.arch }}
           path: dist/*
   release:
-    needs: build
+    needs: [build, transformer-test]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -45,7 +54,7 @@ jobs:
       - env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          tag="v3.0.${GITHUB_RUN_NUMBER}"
+          tag="v4.0.${GITHUB_RUN_NUMBER}"
           (cd dist && sha256sum ZoraAITrainer-* > SHA256SUMS.txt)
           if gh release view "$tag" >/dev/null 2>&1; then
             gh release upload "$tag" dist/* --clobber

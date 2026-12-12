@@ -1,21 +1,30 @@
-# ZoraAITrainer 3.0 — Zuzify
+# ZoraAITrainer 4.0 — Zuzify
 
-A serious, offline console trainer for Windows, macOS and Linux (x64 and ARM64). MIT licensed. No account, network access or Python required.
+Offline console training for Windows, Linux and macOS. MIT licensed. No account, credits, subscription or service-imposed training quota. Hardware, available disk space and time determine what can be trained.
 
-Download a binary from [Releases](https://github.com/taithedev/ZoraAITrainer/releases). On Linux/macOS, run `chmod +x ZoraAITrainer-*` on the appropriate downloaded binary, then execute it from a terminal. macOS binaries are unsigned. Windows binaries are unsigned too.
+## Transformer mode
 
-## Usage
+Install Python 3.10+ and PyTorch 2.2+ using the appropriate installation command at https://pytorch.org/get-started/locally/ (choose CUDA for a supported NVIDIA GPU). The Go executable embeds the Python engine; set `ZORA_PYTHON` to your Python executable if necessary. The legacy Go trainer requires neither Python nor PyTorch.
 
-1. Select 01 to import an individual dataset or source folder, or 07 for a demo.
-2. Select a preset, then 02 to train. Live loss, perplexity, token throughput, ETA and Go heap usage are reported; a CSV log is saved in the user configuration directory. Ctrl+C stops training and retains the current weights.
-3. Select 03 to generate text, 04 to save, or 05 and 09 to resume training from saved weights. Select 11 to evaluate a separate dataset.
+Run the binary and choose 12 to prepare a text/code dataset, 13 to train a transformer, and 14 to generate text. Or use the CLI (replace `zora` with your executable path):
 
-Supported source languages include Go, Python, C#, C, C++, Rust, Java, JavaScript, TypeScript, Kotlin, Swift, Ruby, PHP, Lua, Shell, PowerShell, SQL, HTML, CSS, Dart, Zig, R and Scala. TXT, CSV, TSV, JSON, JSONL, Markdown, XML, YAML and TOML can also be imported. Folder imports skip hidden paths, common build/dependency directories and obvious credential filenames; review your data yourself for secrets. Aggregate dataset limit: 32 MiB.
+```sh
+zora llm prepare ./examples/training.txt dataset.bin
+zora llm train --data dataset.bin --output model.pt --context 32 --width 64 --heads 4 --layers 2 --batch 2 --steps 100
+zora llm generate --model model.pt --prompt "Hello" --tokens 100
+zora llm train --data dataset.bin --output model.pt --resume model.pt --steps 100
+```
 
-The engine is a small CPU neural next-token model (256-token vocabulary, four-token context), not an LLM or reliable coding assistant. Code input support means the tokenizer retains punctuation, capitalization and newlines, not that generated programs will compile. No CUDA or GGUF. V2 checkpoints remain readable; v3 checkpoints support resuming with an attached dataset using the saved vocabulary.
+Use `zora llm train --help` for options. The number of steps is additional steps per run; resume restores weights, optimizer and step counter. Use an appropriate dataset and preserve backups of checkpoints. Dataset preparation streams recognized text/source files to disk; JSON/CSV files are treated as raw text, not parsed conversations. Only include data you have permission to use; remove secrets and private data before importing.
 
-## Build and releases
+The engine is a decoder-only transformer with causal attention, learned positions, residual connections, layer normalization, tied byte embeddings, AdamW, gradient accumulation, optional CUDA BF16, checkpointing, and autoregressive generation. CPU, CUDA and Apple MPS are selected automatically when supported. No fixed dataset size, layer count, width, context, or training-step cap in transformer mode. The byte vocabulary has 256 entries by design. Disk-backed random sampling does not load the entire corpus into RAM. A rotating flower marks live progress along with actual loss, perplexity, throughput and CUDA memory usage.
 
-Go 1.23+: `go test ./...` and `go build -o ZoraAITrainer ./cmd/zora` (add `.exe` on Windows). Every push to main triggers tests, six cross-builds and a GitHub Release with checksums via GitHub Actions. The application is implemented in Go; the listed languages are supported training inputs.
+This is a foundational pretraining engine, not a production-scale distributed training framework. No multi-GPU distributed training, pretrained model import, BPE tokenization, LoRA, chat instruction tuning, or GGUF export yet. Large configurations may exhaust memory; train small models first. Checkpoints are PyTorch files, not compatible with Ollama. Use only trusted checkpoints. Per-step loss is training loss, not held-out evaluation. A model trained on a tiny corpus will not be a competent assistant. CPU/MPS/CUDA speed depends on the hardware.
 
-Use only data you have permission to train on. Models may reproduce training data. Never include private or sensitive data you don't intend to share.
+## Legacy mode
+
+Menus 01–11 retain the v3 lightweight offline CPU trainer with its 32 MiB dataset limit and fixed small vocabulary. Existing `.zora` checkpoints remain usable; transformer models use `.pt` checkpoints instead.
+
+## Build & releases
+
+Go 1.23+: `go test ./...` then `go build -o ZoraAITrainer ./cmd/zora`. The release workflow runs on each main-branch push and publishes six cross-platform binaries with checksums after successful tests. Binaries are unsigned.

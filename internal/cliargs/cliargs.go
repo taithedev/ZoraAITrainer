@@ -18,7 +18,7 @@ func Handle() bool {
 	case "--languages":
 		fmt.Println(strings.Join(languages.All(), "\n"))
 	case "--help", "-h":
-		fmt.Println("ZoraAITrainer [--version | --languages | --help]\nRun without arguments for the training console.")
+		fmt.Println("ZoraAITrainer [--version | --languages | --help]\nUse llm --help for transformer commands.\nRun without arguments for the training console.")
 	default:
 		fmt.Fprintln(os.Stderr, "Unknown option. Use --help")
 		os.Exit(2)

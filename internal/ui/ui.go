@@ -25,7 +25,7 @@ func Banner() {
   / /_/ __  / _, _/ / ___ |  / ___ |_/ /
  /___/_/ /_/_/ |_| /_/  |_| /_/  |_/___/
 ` + Reset)
-	fmt.Println("  ZORA AI TRAINER  //  V2.0  //  BY ZUZIFY\n  LOCAL NEURAL LAB / NO ACCOUNT REQUIRED")
+	fmt.Println("  ZORA AI TRAINER  //  V4.0  //  BY ZUZIFY\n  LOCAL NEURAL LAB / NO ACCOUNT REQUIRED")
 }
 func Bar(step, total int) string {
 	n := step * 20 / total
