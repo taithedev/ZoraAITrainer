@@ -6,58 +6,78 @@ on:
 permissions:
   contents: write
 concurrency:
-  group: release-${{ github.ref }}
+  group: zora-release-main
   cancel-in-progress: false
 jobs:
-  transformer-test:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.11"
-      - run: python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
-      - run: python scripts/test_transformer.py
-  build:
-    strategy:
-      matrix:
-        include:
-          - {os: windows, arch: amd64, suffix: .exe}
-          - {os: windows, arch: arm64, suffix: .exe}
-          - {os: linux, arch: amd64, suffix: ''}
-          - {os: linux, arch: arm64, suffix: ''}
-          - {os: darwin, arch: amd64, suffix: ''}
-          - {os: darwin, arch: arm64, suffix: ''}
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
-        with:
-          go-version: '1.23.x'
-      - run: go test ./...
-      - run: |
-          mkdir -p dist
-          GOOS=${{ matrix.os }} GOARCH=${{ matrix.arch }} CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X zora/internal/edition.Version=4.0.${GITHUB_RUN_NUMBER}" -o dist/ZoraAITrainer-${{ matrix.os }}-${{ matrix.arch }}${{ matrix.suffix }} ./cmd/zora
-      - uses: actions/upload-artifact@v4
-        with:
-          name: ${{ matrix.os }}-${{ matrix.arch }}
-          path: dist/*
   release:
-    needs: [build, transformer-test]
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - name: Fetch main branch
+        uses: actions/checkout@v5
         with:
-          path: dist
-          merge-multiple: true
-      - env:
-          GH_TOKEN: ${{ github.token }}
+          ref: refs/heads/main
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Select source snapshot
+        id: source
+        shell: bash
         run: |
-          tag="v4.0.${GITHUB_RUN_NUMBER}"
-          (cd dist && sha256sum ZoraAITrainer-* > SHA256SUMS.txt)
-          if gh release view "$tag" >/dev/null 2>&1; then
-            gh release upload "$tag" dist/* --clobber
+          set -euo pipefail
+          if git cat-file -e "${GITHUB_SHA}^{commit}" 2>/dev/null; then
+            git checkout --detach "$GITHUB_SHA"
           else
-            gh release create "$tag" dist/* --target "$GITHUB_SHA" --title "ZoraAITrainer $tag" --generate-notes
+            echo "::notice::Event commit unavailable in Git; using fetched main snapshot."
           fi
+          git rev-parse HEAD
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Test Go engine
+        run: go test ./...
+      - name: Install CPU PyTorch for CI
+        run: python -m pip install --disable-pip-version-check torch --index-url https://download.pytorch.org/whl/cpu
+      - name: Test transformer engine
+        env:
+          PYTHONUTF8: '1'
+        run: python scripts/test_transformer.py
+      - name: Build all six targets
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          for os in windows linux darwin; do
+            for arch in amd64 arm64; do
+              suffix=""
+              if [[ "$os" == windows ]]; then suffix=".exe"; fi
+              name="ZoraAITrainer-$os-$arch$suffix"
+              GOOS="$os" GOARCH="$arch" CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X zora/internal/edition.Version=4.0.${GITHUB_RUN_NUMBER}" -o "dist/$name" ./cmd/zora
+              test -s "dist/$name"
+            done
+          done
+          (cd dist && sha256sum ZoraAITrainer-* > SHA256SUMS.txt)
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: ZoraAITrainer-all-platforms
+          path: dist/
+          if-no-files-found: error
+      - name: Publish GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_SHA: ${{ steps.source.outputs.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="v4.0.${GITHUB_RUN_NUMBER}"
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$tag" dist/* --clobber --repo "$GITHUB_REPOSITORY"
+          else
+            gh release create "$tag" dist/* --repo "$GITHUB_REPOSITORY" --target "$SOURCE_SHA" --title "ZoraAITrainer $tag" --notes "Tested source snapshot: $SOURCE_SHA. Includes Windows, Linux and macOS builds for x64 and ARM64 with SHA-256 checksums."
+          fi
+          gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json url,assets
