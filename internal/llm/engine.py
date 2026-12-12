@@ -8,6 +8,7 @@ import math
 import csv
 import json
 import gc
+import tempfile
 import torch
 from torch import nn
 from torch.nn import functional as F
@@ -91,14 +92,36 @@ def prepare(source, output):
         tmp.unlink(missing_ok=True)
     print(f'Prepared {count} files | {output.stat().st_size:,} bytes | {output}',flush=True)
 
+def checkpoint_path(path):
+    p=Path(str(path).strip().strip('"')).expanduser()
+    return p/'model.pt' if p.is_dir() else p
+
 def save(path, model, opt, config, step):
-    p=Path(path); p.parent.mkdir(parents=True,exist_ok=True)
-    tmp=p.with_suffix(p.suffix+'.partial')
-    torch.save(dict(config=config,model=model.state_dict(),optimizer=opt.state_dict(),step=step),tmp)
-    os.replace(tmp,p)
+    p=checkpoint_path(path); p.parent.mkdir(parents=True,exist_ok=True)
+    fd, name=tempfile.mkstemp(prefix='.zora-', suffix='.partial', dir=p.parent)
+    tmp=Path(name)
+    try:
+        with os.fdopen(fd,'wb') as f:
+            torch.save(dict(config=config,model=model.state_dict(),optimizer=opt.state_dict(),step=step,format='zora-byte-v1'),f)
+            f.flush(); os.fsync(f.fileno())
+        os.replace(tmp,p)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+def token_loss(logits, targets):
+    if logits.ndim != 3 or targets.ndim != 2 or logits.shape[:2] != targets.shape or logits.shape[-1] != 256:
+        raise ValueError(f'Invalid logits/targets: {logits.shape} / {targets.shape}')
+    return F.cross_entropy(logits.float().reshape(-1,256), targets.reshape(-1), reduction='mean')
+
+def perplexity(loss):
+    if not math.isfinite(loss): return float('nan') if math.isnan(loss) else float('inf')
+    try: return math.exp(loss)
+    except OverflowError: return float('inf')
 
 def load(path, device):
-    return torch.load(path,map_location=device,weights_only=True)
+    state=torch.load(checkpoint_path(path),map_location=device,weights_only=True)
+    if state.get('format','zora-byte-v1')!='zora-byte-v1': raise ValueError('Not a raw-byte transformer checkpoint')
+    return state
 
 def configure(d, threads):
     available = len(os.sched_getaffinity(0)) if hasattr(os, 'sched_getaffinity') else (os.cpu_count() or 1)
@@ -120,22 +143,26 @@ def doctor(a):
         print('CPU mode. CUDA or Metal PyTorch is required for GPU training.',flush=True)
 
 def train(a):
-    if min(a.steps,a.accumulate,a.save_every,a.log_every) < 1 or min(a.batch,a.threads)<0 or not math.isfinite(a.lr) or a.lr <= 0:
+    if min(a.steps,a.accumulate,a.save_every,a.log_every) < 1 or min(a.batch,a.threads)<0 or (a.lr is not None and (not math.isfinite(a.lr) or not 0 < a.lr <= 0.01)):
         raise ValueError('Invalid training settings')
     d=device_for(a.device)
     configure(d,a.threads)
+    a.output=str(checkpoint_path(a.output))
+    if Path(a.data).resolve()==Path(a.output).resolve(): raise ValueError('Dataset and checkpoint must differ')
     config=dict(context=a.context,width=a.width,heads=a.heads,layers=a.layers)
     state=load(a.resume,d) if a.resume else None
     if state: config=state['config']
     print('✿ LOAD | allocating transformer weights',flush=True)
     model=Transformer(**config).to(d)
-    opt=torch.optim.AdamW(model.parameters(),lr=a.lr, fused=(d.type=='cuda'))
+    opt=torch.optim.AdamW(model.parameters(),lr=a.lr if a.lr is not None else 0.0003, fused=(d.type=='cuda'))
     step=0
     if state:
         model.load_state_dict(state['model']); opt.load_state_dict(state['optimizer']); step=state['step']
         for group in opt.param_groups:
-            group['lr']=a.lr
+            if a.lr is not None: group['lr']=a.lr
             group['fused']=(d.type=='cuda')
+            group['foreach']=None
+            if not math.isfinite(group['lr']) or not 0 < group['lr'] <= 0.01: raise ValueError('Unsafe checkpoint learning rate; supply --lr 0.0003')
         del state
     context=config['context']; start_step=step
     bf16=d.type=='cuda' and torch.cuda.is_bf16_supported()
@@ -154,13 +181,15 @@ def train(a):
         if size<=context: raise ValueError('Dataset must be longer than context')
         valid_size=int(size*0.05) if a.validate else 0
         if valid_size<=context or size-valid_size<=context: valid_size=0
+        if a.validate and not valid_size:
+            print('VALIDATION unavailable: corpus too short for a held-out context',flush=True)
         if a.validate:
             print(f'DATA | train {size-valid_size:,} bytes | held-out {valid_size:,} bytes',flush=True)
         with mmap.mmap(f.fileno(),0,access=mmap.ACCESS_READ) as data:
-            def batch(n, validation=False):
+            def batch(n, validation=False, rng=random):
                 lo=size-valid_size if validation else 0
                 hi=size if validation else size-valid_size
-                starts=[random.randrange(lo,hi-context) for _ in range(n)]
+                starts=[rng.randrange(lo,hi-context) for _ in range(n)]
                 raw=bytearray(b''.join(data[s:s+context+1] for s in starts))
                 v=torch.frombuffer(raw,dtype=torch.uint8).reshape(n,context+1).long()
                 if d.type=='cuda': v=v.pin_memory().to(d,non_blocking=True)
@@ -171,7 +200,7 @@ def train(a):
                     try:
                         x,y=batch(batch_size)
                         with torch.autocast(device_type='cuda',dtype=torch.bfloat16,enabled=bf16):
-                            probe=F.cross_entropy(model(x).reshape(-1,256),y.reshape(-1))
+                            probe=token_loss(model(x),y)
                         probe.backward()
                         opt.zero_grad(set_to_none=True)
                         del x,y,probe
@@ -202,37 +231,45 @@ def train(a):
                     for _ in range(a.accumulate):
                         x,y=batch(batch_size)
                         with torch.autocast(device_type='cuda',dtype=torch.bfloat16,enabled=bf16):
-                            loss=F.cross_entropy(model(x).reshape(-1,256),y.reshape(-1))
+                            loss=token_loss(model(x),y)
+                        if not torch.isfinite(loss).item():
+                            raise FloatingPointError(f'Non-finite loss at step {step+1}; previous checkpoint retained. Try a fresh model or lower --lr.')
                         (loss/a.accumulate).backward()
                         losses.append(loss.detach())
                     torch.nn.utils.clip_grad_norm_(model.parameters(),1.0,error_if_nonfinite=True)
                     opt.step(); step+=1
-                    if step % a.log_every == 0 or step == start_step+1 or step==start_step+a.steps:
+                    if step % a.log_every == 0 or step % a.save_every == 0 or step == start_step+1 or step==start_step+a.steps:
                         loss_sum=torch.stack(losses).mean().item()
                         now=time.monotonic()
                         rate=(step-last_step)*batch_size*context*a.accumulate/max(now-last,1e-9)
                         done=step-start_step
                         eta=(now-started)*(a.steps-done)/done
                         vram=torch.cuda.memory_allocated(d)/2**30 if d.type=='cuda' else 0
-                        mem=f' | VRAM {vram:.2f} GiB' if d.type=='cuda' else ''
+                        mem=f' | VRAM allocated {vram:.2f} GiB / reserved {torch.cuda.memory_reserved(d)/2**30:.2f} GiB | peak {torch.cuda.max_memory_allocated(d)/2**30:.2f} GiB' if d.type=='cuda' else ''
                         validation=''
                         if valid_size and (step % a.save_every==0 or done==a.steps):
                             model.eval()
                             with torch.no_grad():
-                                vx,vy=batch(min(batch_size,8),True)
-                                validation=F.cross_entropy(model(vx).reshape(-1,256),vy.reshape(-1)).item()
+                                rng=random.Random(42)
+                                values=[]
+                                for _ in range(4):
+                                    vx,vy=batch(min(batch_size,8),True,rng)
+                                    values.append(token_loss(model(vx),vy).item())
+                                validation=sum(values)/len(values)
                             model.train()
                         val=f' | val {validation:.4f}' if validation!='' else ''
-                        print(f'{FLOWER[frame%4]} TRAIN {step:,} | {done:,}/{a.steps:,} {done/a.steps:6.1%} | loss {loss_sum:.4f} | ppl {math.exp(min(loss_sum,80)):.2f} | {rate:,.0f} byte-tok/s | ETA {eta:.1f}s{mem}{val}',flush=True)
+                        print(f'{FLOWER[frame%4]} TRAIN {step:,} | {done:,}/{a.steps:,} {done/a.steps:6.1%} | loss {loss_sum:.4f} | ppl {perplexity(loss_sum):.2f} | {rate:,.0f} byte-tok/s | ETA {eta:.1f}s{mem}{val}',flush=True)
                         if log_file:
-                            writer.writerow([step,loss_sum,math.exp(min(loss_sum,80)),rate,now-started,vram,validation])
+                            writer.writerow([step,loss_sum,perplexity(loss_sum),rate,now-started,vram,validation])
                             log_file.flush()
                         last,last_step=now,step; frame+=1
                     if step % a.save_every == 0:
                         save(a.output,model,opt,config,step)
                         print(f'❁ SAVE | step {step:,}',flush=True)
+            except torch.OutOfMemoryError as exc:
+                raise RuntimeError('Out of memory: reduce --batch, --context, --width or --layers; use --accumulate to maintain effective batch size. Resume the last saved checkpoint if available.') from exc
             except KeyboardInterrupt:
-                print('Interrupted; saving last completed step.',flush=True)
+                print('Interrupted; saving current weights (optimizer step may have been interrupted).',flush=True)
             finally:
                 if log_file: log_file.close()
             save(a.output,model,opt,config,step)
@@ -290,9 +327,9 @@ def generate(a):
 def main():
     p=argparse.ArgumentParser(prog='zora llm'); sub=p.add_subparsers(dest='cmd',required=True)
     s=sub.add_parser('prepare'); s.add_argument('source'); s.add_argument('output'); s.set_defaults(run=lambda a:prepare(a.source,a.output))
-    s=sub.add_parser('train'); s.add_argument('--data',required=True); s.add_argument('--output',required=True); s.add_argument('--resume'); s.add_argument('--device',default='auto'); s.add_argument('--lr',type=float,default=0.0003)
+    s=sub.add_parser('train'); s.add_argument('--data',required=True); s.add_argument('--output',required=True); s.add_argument('--resume'); s.add_argument('--device',default='auto'); s.add_argument('--lr',type=float,default=None)
     for name,default in [('context',128),('width',128),('heads',4),('layers',4),('batch',4),('steps',1000),('accumulate',1),('save-every',100),('log-every',1)]: s.add_argument('--'+name,type=int,default=default)
-    s.add_argument('--threads',type=int,default=0); s.add_argument('--metrics'); s.add_argument('--validate',action='store_true')
+    s.add_argument('--threads',type=int,default=0); s.add_argument('--metrics'); s.add_argument('--validate',action=argparse.BooleanOptionalAction,default=True)
     s.set_defaults(run=train)
     s=sub.add_parser('generate'); s.add_argument('--model',required=True); s.add_argument('--prompt',default=''); s.add_argument('--tokens',type=int,default=100); s.add_argument('--temperature',type=float,default=0.8); s.add_argument('--device',default='auto'); s.set_defaults(run=generate)
     s=sub.add_parser('doctor'); s.add_argument('--device',default='auto'); s.add_argument('--threads',type=int,default=0); s.set_defaults(run=doctor)
@@ -302,7 +339,7 @@ def main():
             s.add_argument('source'); s.add_argument('--preset',choices=PRESETS,default='balanced')
         s.add_argument('--device',default='auto'); s.add_argument('--steps',type=int,default=1000)
         s.add_argument('--batch',type=int,default=0); s.add_argument('--threads',type=int,default=0)
-        s.add_argument('--accumulate',type=int,default=1); s.add_argument('--lr',type=float,default=0.0003)
+        s.add_argument('--accumulate',type=int,default=1); s.add_argument('--lr',type=float,default=None)
         s.add_argument('--save-every',type=int,default=100); s.add_argument('--log-every',type=int,default=1); s.set_defaults(run=project)
     s=sub.add_parser('project-generate'); s.add_argument('folder'); s.add_argument('--prompt',default=''); s.add_argument('--tokens',type=int,default=100); s.add_argument('--temperature',type=float,default=0.8); s.add_argument('--device',default='auto'); s.set_defaults(run=project)
     a=p.parse_args(); a.run(a)

@@ -154,10 +154,16 @@ func Run() {
 			if p == "" {
 				p = "model.zora"
 			}
-			if e := store.Save(p, m); e != nil {
+			destination, e := store.Destination(p)
+			if e == nil {
+				fmt.Println("Checkpoint destination:", destination)
+				e = store.Save(destination, m)
+			}
+			if e != nil {
 				ui.Error(e)
+				fmt.Println("Model retained in memory; choose 04 to retry.")
 			} else {
-				fmt.Println("Saved:", p)
+				fmt.Println("Saved:", destination)
 			}
 		case "5":
 			p := paths.Clean(in.Ask("Checkpoint path: "))
