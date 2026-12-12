@@ -10,6 +10,7 @@ import json
 import gc
 import sys
 import tempfile
+import shutil
 import torch
 from torch import nn
 from torch.nn import functional as F
@@ -127,16 +128,41 @@ def replace_with_retry(src, dst):
                 print(f'CHECKPOINT | file temporarily locked; retrying {Path(dst).name}',flush=True)
             time.sleep(min(0.25*2**attempt,2.0))
 
+def checkpoint_bytes(model):
+    # AdamW needs two moment tensors for every parameter, even before step one.
+    return 3*sum(t.numel()*t.element_size() for t in model.state_dict().values())+16*1024*1024
+
+def require_checkpoint_space(path, required):
+    p=Path(path)
+    p.parent.mkdir(parents=True,exist_ok=True)
+    free=shutil.disk_usage(p.parent).free
+    if free < required:
+        raise OSError(f'Not enough free disk space at {p.parent}: need {required/2**30:.2f} GiB, available {free/2**30:.2f} GiB. Free space or choose another drive.')
+
 def save(path, model, opt, config, step, metadata=None):
     p=Path(path); p.parent.mkdir(parents=True,exist_ok=True)
+    required=checkpoint_bytes(model)
+    require_checkpoint_space(p,required)
     tmp=None
     complete=False
+    payload=dict(config=config,model=model.state_dict(),optimizer=opt.state_dict(),step=step,metadata=metadata or {})
     try:
-        with tempfile.NamedTemporaryFile(mode='wb',dir=p.parent,prefix=p.stem+'.recovery-',suffix='.pt',delete=False) as stream:
-            tmp=Path(stream.name)
-            torch.save(dict(config=config,model=model.state_dict(),optimizer=opt.state_dict(),step=step,metadata=metadata or {}),stream)
-            stream.flush()
-            os.fsync(stream.fileno())
+        for legacy in (False,True):
+            try:
+                with tempfile.NamedTemporaryFile(mode='wb',dir=p.parent,prefix=p.stem+'.recovery-',suffix='.pt',delete=False) as stream:
+                    tmp=Path(stream.name)
+                    torch.save(payload,stream,_use_new_zipfile_serialization=not legacy)
+                    stream.flush()
+                    os.fsync(stream.fileno())
+                break
+            except RuntimeError as exc:
+                if legacy or not any(s in str(exc).lower() for s in ('unexpected pos','pytorchstreamwriter','file write failed')):
+                    raise
+                if tmp is not None:
+                    tmp.unlink(missing_ok=True)
+                    tmp=None
+                require_checkpoint_space(p,required)
+                print('CHECKPOINT WARNING | ZIP writer failed; retrying with legacy serializer.',file=sys.stderr,flush=True)
         complete=True
         replace_with_retry(tmp,p)
     except OSError as exc:
@@ -200,6 +226,7 @@ def train(a):
     if state: config=state['config']
     print('✿ LOAD | allocating transformer weights',flush=True)
     model=Transformer(**config).to(d)
+    require_checkpoint_space(a.output,checkpoint_bytes(model))
     opt=torch.optim.AdamW(model.parameters(),lr=a.lr, fused=(d.type=='cuda' and torch.version.hip is None))
     step=0
     stat=Path(a.data).stat()
@@ -284,12 +311,32 @@ def train(a):
                     model.train()
             log_file=None
             if a.metrics:
-                p=Path(a.metrics); p.parent.mkdir(parents=True,exist_ok=True)
-                header=not p.exists() or p.stat().st_size==0
-                log_file=p.open('a',newline='',encoding='utf-8')
-                writer=csv.writer(log_file)
-                if header: writer.writerow(['step','loss','perplexity','bytes_per_second','seconds','vram_gib','validation_loss'])
-            saved_step=None
+                try:
+                    p=Path(a.metrics); p.parent.mkdir(parents=True,exist_ok=True)
+                    header=not p.exists() or p.stat().st_size==0
+                    log_file=p.open('a',newline='',encoding='utf-8')
+                    writer=csv.writer(log_file)
+                    if header: writer.writerow(['step','loss','perplexity','bytes_per_second','seconds','vram_gib','validation_loss'])
+                except OSError as exc:
+                    print(f'METRICS WARNING | CSV unavailable: {exc}',file=sys.stderr,flush=True)
+                    if log_file:
+                        try: log_file.close()
+                        except OSError: pass
+                    log_file=None
+            saved_step=start_step if a.resume and Path(a.resume).resolve()==Path(a.output).resolve() else None
+            save_error=None
+            def save_latest():
+                nonlocal saved_step, save_error
+                try:
+                    save(a.output,model,opt,config,step,metadata)
+                except (OSError,RuntimeError) as exc:
+                    save_error=exc
+                    print(f'CHECKPOINT WARNING | step {step:,} not saved; last saved step: {saved_step}. Free disk space or check file permissions. Will retry: {exc}',file=sys.stderr,flush=True)
+                    return False
+                saved_step=step
+                save_error=None
+                print(f'❁ SAVE | step {step:,}',flush=True)
+                return True
             stale_evals=0
             patience=getattr(a, 'early_stop', 0)
             try:
@@ -317,6 +364,7 @@ def train(a):
                             stale_evals=0
                             candidate=dict(metadata,best_validation=validation)
                             try:
+                                require_checkpoint_space(a.output,2*checkpoint_bytes(model))
                                 save(best_path(a.output),model,opt,config,step,candidate)
                             except (OSError,RuntimeError) as exc:
                                 print(f'CHECKPOINT WARNING | optional best save failed; training continues: {exc}',file=sys.stderr,flush=True)
@@ -341,20 +389,26 @@ def train(a):
                         target=f'{elapsed:.0f}/{limit:.0f}s' if limit else f'{done:,}/{a.steps:,}'
                         print(f'{FLOWER[frame%4]} TRAIN {step:,} | {bar} {fraction:6.1%} {target} | loss {loss_value:.4f} | ppl {perplexity(loss_value):.2f} | grad {grad.item():.3f} | {rate:,.0f} byte-tok/s | ETA {eta:.1f}s{mem}{val}',flush=True)
                         if log_file:
-                            writer.writerow([step,loss_value,perplexity(loss_value),rate,elapsed,vram,validation])
-                            log_file.flush()
+                            try:
+                                writer.writerow([step,loss_value,perplexity(loss_value),rate,elapsed,vram,validation])
+                                log_file.flush()
+                            except OSError as exc:
+                                print(f'METRICS WARNING | disabling CSV logging: {exc}',file=sys.stderr,flush=True)
+                                try: log_file.close()
+                                except OSError: pass
+                                log_file=None
                         last,last_step=now,step; frame+=1
                     if done==1 or step%a.save_every==0 or final:
-                        save(a.output,model,opt,config,step,metadata)
-                        saved_step=step
-                        print(f'❁ SAVE | step {step:,}',flush=True)
+                        save_latest()
                     if final or (limit and time.monotonic()-started>=limit): break
             except KeyboardInterrupt:
                 print('Interrupted; saving last completed step.',flush=True)
             finally:
-                if log_file: log_file.close()
-            if saved_step!=step:
-                save(a.output,model,opt,config,step,metadata)
+                if log_file:
+                    try: log_file.close()
+                    except OSError as exc: print(f'METRICS WARNING | {exc}',file=sys.stderr,flush=True)
+            if saved_step!=step and not save_latest():
+                raise OSError(f'Training reached step {step:,} but the final checkpoint could not be saved. Last saved step: {saved_step}. Previous checkpoint was preserved if present. {save_error}')
     print(f'Checkpoint: {a.output} | step {step}',flush=True)
 
 PRESETS={

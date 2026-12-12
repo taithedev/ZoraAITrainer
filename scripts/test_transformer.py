@@ -47,7 +47,28 @@ with tempfile.TemporaryDirectory() as d:
     assert len(recover)==1
     assert torch.load(recover[0],map_location='cpu',weights_only=True)['step']==2
     assert torch.load(target,map_location='cpu',weights_only=True)['step']==1
-    print('Checkpoint retry, stale temporary isolation, and recovery passed.')
+    real_save=torch.save
+    calls=[]
+    def broken_zip(payload,stream,**kwargs):
+        calls.append(kwargs['_use_new_zipfile_serialization'])
+        if calls[-1]:
+            stream.write(b'incomplete')
+            raise RuntimeError('unexpected pos 545610304 vs 545610192')
+        return real_save(payload,stream,**kwargs)
+    with patch.object(backend.torch,'save',side_effect=broken_zip):
+        backend.save(target,model,opt,config,3)
+    assert calls==[True,False]
+    assert backend.load(target,'cpu')['step']==3
+    assert len(list(root.glob('model.best.recovery-*.pt')))==1
+    with patch.object(backend.shutil,'disk_usage',return_value=type('Disk',(),{'free':1})()):
+        try:
+            backend.save(target,model,opt,config,4)
+        except OSError as exc:
+            assert 'Not enough free disk space' in str(exc)
+        else:
+            raise AssertionError('low disk space not detected')
+    assert backend.load(target,'cpu')['step']==3
+    print('Checkpoint retry, stale temporary isolation, recovery, ZIP fallback and disk guard passed.')
 
 assert backend.device_for('cpu').type == 'cpu'
 with patch.object(torch.cuda, 'is_available', return_value=False), patch.object(torch.backends.mps, 'is_available', return_value=False):
@@ -132,3 +153,24 @@ with tempfile.TemporaryDirectory() as d:
     assert rejected.returncode != 0 and 'different dataset' in rejected.stderr
     assert backend.load(project / 'model.pt', 'cpu')['step'] == 62
     print(f'AutoTrain learning verified: held-out loss {before:.3f} -> {after:.3f}; resume and source guard passed.')
+
+# A transient failure in the primary checkpoint must not abort training.
+with tempfile.TemporaryDirectory() as d:
+    root=Path(d)
+    data=root/'data.bin'
+    data.write_bytes(b'abcabcabc\n'*100)
+    target=root/'model.pt'
+    real_save=backend.save
+    attempted=[]
+    def fail_first(path,*args,**kwargs):
+        attempted.append(Path(path))
+        if len(attempted)==1:
+            raise RuntimeError('unexpected pos 545610304 vs 545610192')
+        return real_save(path,*args,**kwargs)
+    with patch.object(backend,'save',side_effect=fail_first), patch.object(sys,'argv',
+            ['engine.py','train','--data',str(data),'--output',str(target),'--context','8','--width','8',
+             '--heads','2','--layers','1','--batch','2','--steps','3','--save-every','1','--device','cpu','--threads','2']):
+        backend.main()
+    assert len(attempted)>=3
+    assert backend.load(target,'cpu')['step']==3
+    print('Transient primary checkpoint failure recovery passed.')

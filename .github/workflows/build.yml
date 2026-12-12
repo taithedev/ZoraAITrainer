@@ -220,7 +220,7 @@ jobs:
           Python 3.10+ and PyTorch are required for transformer training, but not the legacy trainer.
           Windows Python launcher detection is automatic. Binaries are unsigned.
           Two-input AutoTrain with automatic architecture and device selection, checkpoint resume, held-out validation, early stopping and a learning regression test. OLED-black Model Studio, command autocomplete, separate model creation and training, active model selection, and legacy checkpoint support.
-          Native Windows x64 executable, menu, Go and CPU transformer regression tests plus macOS and Linux ARM CPU tests and target architecture checks passed. GPU and Windows ARM training are not certified by CI. Includes unique checkpoint temporary files, sharing-violation retries and recovery checkpoint preservation.
+          Native Windows x64 executable, menu, Go and CPU transformer regression tests plus macOS and Linux ARM CPU tests and target architecture checks passed. GPU and Windows ARM training are not certified by CI. Includes checkpoint disk-space preflight, ZIP serialization fallback, recoverable primary-save failures, optional metrics logging and NumPy dependency repair. Existing checkpoint format remains readable.
           Source commit: $SOURCE_SHA
           EOF
           if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then

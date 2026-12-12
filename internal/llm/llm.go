@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 )
@@ -82,6 +83,10 @@ func Run(args ...string) error {
 	if err != nil {
 		return err
 	}
+	// Repair missing NumPy without replacing an existing CUDA PyTorch installation.
+	if len(args) > 0 && (args[0] == "train" || args[0] == "autotrain" || args[0] == "project-new" || args[0] == "project-resume" || args[0] == "doctor") {
+		ensureNumPy(p)
+	}
 	dir, err := os.MkdirTemp("", "zora-llm-")
 	if err != nil {
 		return err
@@ -100,4 +105,27 @@ func Run(args ...string) error {
 		return fmt.Errorf("transformer backend: %w", err)
 	}
 	return nil
+}
+
+func ensureNumPy(p interpreter) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	check := exec.CommandContext(ctx, p.name, append(append([]string{}, p.args...), "-c", "import numpy")...)
+	err := check.Run()
+	cancel()
+	if err == nil {
+		return
+	}
+	fmt.Fprintln(os.Stderr, "ZORA | NumPy unavailable; attempting dependency repair.")
+	ctx, cancel = context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	pkg := "numpy"
+	// Older Intel Mac Torch builds require NumPy 1.x.
+	if runtime.GOOS == "darwin" && runtime.GOARCH == "amd64" {
+		pkg = "numpy<2"
+	}
+	cmd := exec.CommandContext(ctx, p.name, append(append([]string{}, p.args...), "-m", "pip", "install", pkg)...)
+	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+	if err := cmd.Run(); err != nil {
+		fmt.Fprintln(os.Stderr, "ZORA WARNING | NumPy repair failed; continuing with existing PyTorch:", err)
+	}
 }
