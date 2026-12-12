@@ -18,14 +18,22 @@ FORMATS = set('txt md json jsonl csv tsv py go rs cs c cpp h hpp js ts jsx tsx j
 SKIP = {'.git', 'node_modules', 'bin', 'obj', 'target', 'dist', '__pycache__', 'venv', '.venv'}
 
 def device_for(name):
+    auto=name=='auto'
+    if auto: name='cuda' if torch.cuda.is_available() else 'mps' if torch.backends.mps.is_available() else 'cpu'
     if name != 'auto':
         d = torch.device(name)
         if d.type == 'cuda' and not torch.cuda.is_available():
             raise ValueError('CUDA unavailable: install CUDA PyTorch and update NVIDIA drivers')
         if d.type == 'mps' and not torch.backends.mps.is_available():
             raise ValueError('Apple Metal unavailable')
+        if d.type=='cuda':
+            try:
+                x=torch.ones(1,device=d); (x+x).item()
+            except Exception as exc:
+                if not auto: raise RuntimeError('CUDA kernel probe failed: check the driver and PyTorch build') from exc
+                print('CUDA kernel probe failed; falling back to CPU',flush=True)
+                return torch.device('cpu')
         return d
-    return torch.device('cuda' if torch.cuda.is_available() else 'mps' if torch.backends.mps.is_available() else 'cpu')
 
 class Block(nn.Module):
     def __init__(self, width, heads):
@@ -102,7 +110,7 @@ def save(path, model, opt, config, step):
     tmp=Path(name)
     try:
         with os.fdopen(fd,'wb') as f:
-            torch.save(dict(config=config,model=model.state_dict(),optimizer=opt.state_dict(),step=step,format='zora-byte-v1'),f)
+            torch.save(dict(config=config,model=model.state_dict(),optimizer=opt.state_dict(),step=step,format='zora-byte-v1',python_rng=random.getstate(),torch_rng=torch.get_rng_state(),cuda_rng=torch.cuda.get_rng_state(next(model.parameters()).device) if next(model.parameters()).is_cuda else None),f)
             f.flush(); os.fsync(f.fileno())
         os.replace(tmp,p)
     finally:
@@ -138,7 +146,7 @@ def doctor(a):
     print(f'ZORA / SYSTEM | torch {torch.__version__} | device {d} | logical CPU {available} | threads {torch.get_num_threads()}',flush=True)
     if d.type=='cuda':
         free,total=torch.cuda.mem_get_info(d)
-        print(f'GPU {torch.cuda.get_device_name(d)} | free {free/2**30:.2f} / {total/2**30:.2f} GiB | BF16 {torch.cuda.is_bf16_supported()}',flush=True)
+        print(f'GPU {torch.cuda.get_device_name(d)} | capability {torch.cuda.get_device_capability(d)} | free {free/2**30:.2f} / {total/2**30:.2f} GiB | BF16 {torch.cuda.is_bf16_supported()}',flush=True)
     elif d.type=='cpu':
         print('CPU mode. CUDA or Metal PyTorch is required for GPU training.',flush=True)
 
@@ -147,6 +155,7 @@ def train(a):
         raise ValueError('Invalid training settings')
     d=device_for(a.device)
     configure(d,a.threads)
+    random.seed(a.seed); torch.manual_seed(a.seed)
     a.output=str(checkpoint_path(a.output))
     if Path(a.data).resolve()==Path(a.output).resolve(): raise ValueError('Dataset and checkpoint must differ')
     config=dict(context=a.context,width=a.width,heads=a.heads,layers=a.layers)
@@ -163,6 +172,9 @@ def train(a):
             group['fused']=(d.type=='cuda')
             group['foreach']=None
             if not math.isfinite(group['lr']) or not 0 < group['lr'] <= 0.01: raise ValueError('Unsafe checkpoint learning rate; supply --lr 0.0003')
+        if 'python_rng' in state: random.setstate(state['python_rng'])
+        if 'torch_rng' in state: torch.set_rng_state(state['torch_rng'].cpu())
+        if d.type=='cuda' and state.get('cuda_rng') is not None: torch.cuda.set_rng_state(state['cuda_rng'].cpu(),d)
         del state
     context=config['context']; start_step=step
     bf16=d.type=='cuda' and torch.cuda.is_bf16_supported()
@@ -198,7 +210,7 @@ def train(a):
             if a.batch==0 and d.type=='cuda':
                 while True:
                     try:
-                        x,y=batch(batch_size)
+                        x,y=batch(batch_size,rng=random.Random(0))
                         with torch.autocast(device_type='cuda',dtype=torch.bfloat16,enabled=bf16):
                             probe=token_loss(model(x),y)
                         probe.backward()
@@ -269,7 +281,8 @@ def train(a):
             except torch.OutOfMemoryError as exc:
                 raise RuntimeError('Out of memory: reduce --batch, --context, --width or --layers; use --accumulate to maintain effective batch size. Resume the last saved checkpoint if available.') from exc
             except KeyboardInterrupt:
-                print('Interrupted; saving current weights (optimizer step may have been interrupted).',flush=True)
+                print('Interrupted; preserving the last complete on-disk checkpoint (if any).',flush=True)
+                return
             finally:
                 if log_file: log_file.close()
             save(a.output,model,opt,config,step)
@@ -329,7 +342,7 @@ def main():
     s=sub.add_parser('prepare'); s.add_argument('source'); s.add_argument('output'); s.set_defaults(run=lambda a:prepare(a.source,a.output))
     s=sub.add_parser('train'); s.add_argument('--data',required=True); s.add_argument('--output',required=True); s.add_argument('--resume'); s.add_argument('--device',default='auto'); s.add_argument('--lr',type=float,default=None)
     for name,default in [('context',128),('width',128),('heads',4),('layers',4),('batch',4),('steps',1000),('accumulate',1),('save-every',100),('log-every',1)]: s.add_argument('--'+name,type=int,default=default)
-    s.add_argument('--threads',type=int,default=0); s.add_argument('--metrics'); s.add_argument('--validate',action=argparse.BooleanOptionalAction,default=True)
+    s.add_argument('--threads',type=int,default=0); s.add_argument('--seed',type=int,default=42); s.add_argument('--metrics'); s.add_argument('--validate',action=argparse.BooleanOptionalAction,default=True)
     s.set_defaults(run=train)
     s=sub.add_parser('generate'); s.add_argument('--model',required=True); s.add_argument('--prompt',default=''); s.add_argument('--tokens',type=int,default=100); s.add_argument('--temperature',type=float,default=0.8); s.add_argument('--device',default='auto'); s.set_defaults(run=generate)
     s=sub.add_parser('doctor'); s.add_argument('--device',default='auto'); s.add_argument('--threads',type=int,default=0); s.set_defaults(run=doctor)
@@ -338,7 +351,7 @@ def main():
         if name=='project-new':
             s.add_argument('source'); s.add_argument('--preset',choices=PRESETS,default='balanced')
         s.add_argument('--device',default='auto'); s.add_argument('--steps',type=int,default=1000)
-        s.add_argument('--batch',type=int,default=0); s.add_argument('--threads',type=int,default=0)
+        s.add_argument('--batch',type=int,default=0); s.add_argument('--threads',type=int,default=0); s.add_argument('--seed',type=int,default=42)
         s.add_argument('--accumulate',type=int,default=1); s.add_argument('--lr',type=float,default=None)
         s.add_argument('--save-every',type=int,default=100); s.add_argument('--log-every',type=int,default=1); s.set_defaults(run=project)
     s=sub.add_parser('project-generate'); s.add_argument('folder'); s.add_argument('--prompt',default=''); s.add_argument('--tokens',type=int,default=100); s.add_argument('--temperature',type=float,default=0.8); s.add_argument('--device',default='auto'); s.set_defaults(run=project)

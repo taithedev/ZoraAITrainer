@@ -235,7 +235,7 @@ def train(a):
         except ImportError as exc: raise RuntimeError('Install a compatible bitsandbytes package for QLoRA') from exc
         dtype=torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16
         kwargs.update(quantization_config=h.BitsAndBytesConfig(load_in_4bit=True,bnb_4bit_quant_type='nf4',bnb_4bit_use_double_quant=True,bnb_4bit_compute_dtype=dtype),device_map={'':0})
-    elif d.type=='cuda':
+    elif d.type=='cuda' and a.mode=='lora':
         kwargs.update(torch_dtype=torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float32)
     h.set_seed(a.seed)
     model=h.AutoModelForCausalLM.from_pretrained(a.model,**kwargs)
@@ -251,6 +251,9 @@ def train(a):
     args=h.TrainingArguments(output_dir=str(root),max_steps=a.steps,per_device_train_batch_size=a.batch,per_device_eval_batch_size=1,gradient_accumulation_steps=a.accumulate,learning_rate=a.lr,optim='adamw_torch',max_grad_norm=1.,lr_scheduler_type='linear',warmup_ratio=.03,logging_steps=1,logging_nan_inf_filter=False,eval_strategy='steps',eval_steps=a.save_every,save_strategy='steps',save_steps=a.save_every,save_total_limit=3,report_to=[],seed=a.seed,data_seed=a.seed,use_cpu=d.type=='cpu',bf16=d.type=='cuda' and torch.cuda.is_bf16_supported(),gradient_checkpointing=a.mode=='qlora',remove_unused_columns=False)
     if args.device.type!=d.type: raise ValueError(f'Trainer selected {args.device}, requested {d}; choose a compatible device')
     class Guard(h.TrainerCallback):
+        def on_pre_optimizer_step(self,args,state,control,model=None,**kwargs):
+            if model is not None and any(not torch.isfinite(p.grad).all().item() for p in model.parameters() if p.grad is not None):
+                raise FloatingPointError('Non-finite gradient; optimizer step blocked')
         def on_log(self,args,state,control,logs=None,**kwargs):
             logs=logs or {}
             for key in ('loss','grad_norm','eval_loss'):
@@ -289,6 +292,7 @@ def open_model(path,device):
         m=AutoPeftModelForCausalLM.from_pretrained(path,trust_remote_code=False)
     else:
         m=h.AutoModelForCausalLM.from_pretrained(path,trust_remote_code=False)
+    m.config.use_cache=True
     return tok,m.to(device).eval()
 
 @torch.inference_mode()
@@ -349,6 +353,7 @@ FIXTURES=[
 ]
 
 def evaluate(a):
+    if a.tokens<1: raise ValueError('Invalid generation length')
     d=hardware(a.device); tok,m=open_model(a.model,d)
     a.temperature=0.; a.top_p=1.
     cases=dataset(a.data)['validation'] if a.data else FIXTURES
