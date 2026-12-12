@@ -1,15 +1,16 @@
 name: Build and release
 on:
   push:
-    branches: [main]
+    branches: [main, 'fix/**']
   workflow_dispatch:
 permissions:
   contents: write
 concurrency:
-  group: zora-release-main
+  group: zora-${{ github.ref }}
   cancel-in-progress: false
 jobs:
   release:
+    needs: native-go
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
@@ -25,7 +26,7 @@ jobs:
           esac
           git init --object-format="$format" .
           git remote add origin "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}.git"
-          git -c protocol.version=2 fetch --no-tags origin "+refs/heads/main:refs/remotes/origin/main"
+          git -c protocol.version=2 fetch --no-tags origin "$GITHUB_REF"
           git checkout --detach "$GITHUB_SHA"
           actual="$(git rev-parse HEAD)"
           test "$actual" = "$GITHUB_SHA"
@@ -48,6 +49,16 @@ jobs:
         env:
           PYTHONUTF8: '1'
         run: python scripts/test_transformer.py
+      - name: Test instruction dataset and real CPU learning
+        env:
+          PYTHONUTF8: '1'
+          OMP_NUM_THREADS: '2'
+          MKL_NUM_THREADS: '2'
+        run: |
+          python scripts/test_instruction.py
+          python scripts/test_learning.py
+          python -m pip install 'transformers>=4.48,<5' 'accelerate>=1.2,<2' 'peft>=0.14,<1'
+          python scripts/test_hf_cpu.py
       - name: Build and verify x64 and ARM64 packages
         shell: bash
         run: |
@@ -85,6 +96,7 @@ jobs:
           path: dist/
           if-no-files-found: error
       - name: Publish GitHub release
+        if: github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ github.token }}
           SOURCE_SHA: ${{ steps.source.outputs.sha }}
@@ -104,8 +116,8 @@ jobs:
           x64 means regular 64-bit Intel or AMD processors. Extract the archive before running.
           Python 3.10+ and PyTorch are required for transformer training, but not the legacy trainer.
           Windows Python launcher detection is automatic. Binaries are unsigned.
-          New guided AI projects, automatic CUDA batch calibration, faster tensor loading, flower animation and persistent CSV metrics.
-          CPU transformer tests and target architecture checks passed.
+          Training stability, checkpoint regression tests and experimental instruction tuning.
+          CPU transformer tests, native Go tests and target architecture checks passed. CUDA and model generalization are not certified.
           Source commit: $SOURCE_SHA
           EOF
           if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
@@ -115,3 +127,32 @@ jobs:
             gh release create "$tag" dist/* --repo "$GITHUB_REPOSITORY" --target "$SOURCE_SHA" --title "ZoraAITrainer $tag" --notes-file release-notes.md
           fi
           gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json url,assets
+
+  native-go:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - name: Fetch exact source
+        shell: bash
+        run: |
+          set -euo pipefail
+          case "${#GITHUB_SHA}" in
+            64) format=sha256 ;;
+            40) format=sha1 ;;
+            *) exit 1 ;;
+          esac
+          git init --object-format="$format" .
+          git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git"
+          git -c protocol.version=2 fetch --no-tags origin "$GITHUB_REF"
+          git checkout --detach "$GITHUB_SHA"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Run native Go regressions
+        run: go test ./...

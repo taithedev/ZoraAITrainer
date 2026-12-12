@@ -14,6 +14,9 @@ import (
 //go:embed engine.py
 var engine []byte
 
+//go:embed instruction.py
+var instruction []byte
+
 type interpreter struct {
 	name string
 	args []string
@@ -86,6 +89,9 @@ func Run(args ...string) error {
 	defer os.RemoveAll(dir)
 	path := filepath.Join(dir, "engine.py")
 	if err := os.WriteFile(path, engine, 0600); err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(dir, "instruction.py"), instruction, 0600); err != nil {
 		return err
 	}
 	cmd := exec.Command(p.name, append(append(append([]string{}, p.args...), "-u", path), args...)...)
