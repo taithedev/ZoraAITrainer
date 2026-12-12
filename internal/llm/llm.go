@@ -7,12 +7,51 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 )
 
 //go:embed engine.py
 var engine []byte
 
+type interpreter struct {
+	name string
+	args []string
+}
+
+func candidates(goos, override string) []interpreter {
+	if override != "" {
+		return []interpreter{{name: override}}
+	}
+	if goos == "windows" {
+		return []interpreter{{"py", []string{"-3.12"}}, {"py", []string{"-3"}}, {"python", nil}, {"python3", nil}}
+	}
+	return []interpreter{{"python3", nil}, {"python", nil}}
+}
+
+func resolve() (interpreter, error) {
+	var failures []string
+	for _, p := range candidates(runtime.GOOS, os.Getenv("ZORA_PYTHON")) {
+		path, err := exec.LookPath(p.name)
+		if err != nil {
+			failures = append(failures, p.name+": not found")
+			continue
+		}
+		p.name = path
+		args := append(append([]string{}, p.args...), "-c", "import sys; assert sys.version_info >= (3,10); import torch; print(sys.executable)")
+		out, err := exec.Command(p.name, args...).CombinedOutput()
+		if err == nil {
+			return p, nil
+		}
+		failures = append(failures, strings.Join(append([]string{p.name}, p.args...), " ")+": "+strings.TrimSpace(string(out)))
+	}
+	return interpreter{}, fmt.Errorf("no working Python 3.10+ with PyTorch found. Install PyTorch for your Python interpreter or set ZORA_PYTHON to its executable path. Windows: py -3.12 -m pip install torch. Details: %s", strings.Join(failures, "; "))
+}
+
 func Run(args ...string) error {
+	p, err := resolve()
+	if err != nil {
+		return err
+	}
 	dir, err := os.MkdirTemp("", "zora-llm-")
 	if err != nil {
 		return err
@@ -22,20 +61,13 @@ func Run(args ...string) error {
 	if err := os.WriteFile(path, engine, 0600); err != nil {
 		return err
 	}
-	py := os.Getenv("ZORA_PYTHON")
-	if py == "" {
-		py = "python3"
-		if runtime.GOOS == "windows" {
-			py = "python"
-		}
-	}
-	cmd := exec.Command(py, append([]string{"-u", path}, args...)...)
+	cmd := exec.Command(p.name, append(append(append([]string{}, p.args...), "-u", path), args...)...)
 	cmd.Env = append(os.Environ(), "PYTHONUTF8=1")
 	cmd.Stdin = os.Stdin
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
 	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("transformer backend: %w (requires Python 3.10+ and PyTorch)", err)
+		return fmt.Errorf("transformer backend: %w", err)
 	}
 	return nil
 }

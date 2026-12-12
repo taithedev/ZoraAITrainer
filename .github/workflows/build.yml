@@ -42,11 +42,13 @@ jobs:
         run: go test ./...
       - name: Install CPU PyTorch for CI
         run: python -m pip install --disable-pip-version-check torch --index-url https://download.pytorch.org/whl/cpu
+      - name: Install NumPy for PyTorch
+        run: python -m pip install numpy
       - name: Test transformer engine
         env:
           PYTHONUTF8: '1'
         run: python scripts/test_transformer.py
-      - name: Build all six targets
+      - name: Build and verify x64 and ARM64 packages
         shell: bash
         run: |
           set -euo pipefail
@@ -54,12 +56,27 @@ jobs:
           for os in windows linux darwin; do
             for arch in amd64 arm64; do
               suffix=""
+              platform="$os"
+              label="$arch"
               if [[ "$os" == windows ]]; then suffix=".exe"; fi
-              name="ZoraAITrainer-$os-$arch$suffix"
-              GOOS="$os" GOARCH="$arch" CGO_ENABLED=0 go build -buildvcs=false -trimpath -ldflags "-s -w -X zora/internal/edition.Version=4.0.${GITHUB_RUN_NUMBER}" -o "dist/$name" ./cmd/zora
-              test -s "dist/$name"
+              if [[ "$os" == darwin ]]; then platform="macOS"; fi
+              if [[ "$arch" == amd64 ]]; then label="x64"; fi
+              name="ZoraAITrainer-$platform-$label"
+              binary="$name$suffix"
+              GOOS="$os" GOARCH="$arch" CGO_ENABLED=0 go build -buildvcs=false -trimpath -ldflags "-s -w -X zora/internal/edition.Version=4.1.${GITHUB_RUN_NUMBER}" -o "dist/$binary" ./cmd/zora
+              test -s "dist/$binary"
+              go version -m "dist/$binary" | grep -F "GOARCH=$arch"
+              go version -m "dist/$binary" | grep -F "GOOS=$os"
+              mkdir -p "package/$name"
+              cp "dist/$binary" README.md LICENSE "package/$name/"
+              if [[ "$os" == windows ]]; then
+                (cd package && zip -q -r "../dist/$name.zip" "$name")
+              else
+                tar -czf "dist/$name.tar.gz" -C package "$name"
+              fi
             done
           done
+          ./dist/ZoraAITrainer-linux-x64 llm --help
           (cd dist && sha256sum ZoraAITrainer-* > SHA256SUMS.txt)
       - name: Upload build artifacts
         uses: actions/upload-artifact@v4
@@ -74,10 +91,26 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          tag="v4.0.${GITHUB_RUN_NUMBER}"
+          tag="v4.1.${GITHUB_RUN_NUMBER}"
+          cat > release-notes.md <<EOF
+          ## Choose your download
+          - **Windows Intel/AMD:** ZoraAITrainer-windows-x64.exe (or ZIP)
+          - **Windows ARM:** ZoraAITrainer-windows-arm64.exe (or ZIP)
+          - **Intel Mac:** ZoraAITrainer-macOS-x64.tar.gz
+          - **Apple Silicon Mac:** ZoraAITrainer-macOS-arm64.tar.gz
+          - **Linux Intel/AMD:** ZoraAITrainer-linux-x64.tar.gz
+          - **Linux ARM:** ZoraAITrainer-linux-arm64.tar.gz
+
+          x64 means regular 64-bit Intel or AMD processors. Extract the archive before running.
+          Python 3.10+ and PyTorch are required for transformer training, but not the legacy trainer.
+          Windows Python launcher detection is automatic. Binaries are unsigned.
+          CPU transformer tests and target architecture checks passed.
+          Source commit: $SOURCE_SHA
+          EOF
           if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release upload "$tag" dist/* --clobber --repo "$GITHUB_REPOSITORY"
+            gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --notes-file release-notes.md
           else
-            gh release create "$tag" dist/* --repo "$GITHUB_REPOSITORY" --target "$SOURCE_SHA" --title "ZoraAITrainer $tag" --notes "Tested source snapshot: $SOURCE_SHA. Includes Windows, Linux and macOS builds for x64 and ARM64 with SHA-256 checksums."
+            gh release create "$tag" dist/* --repo "$GITHUB_REPOSITORY" --target "$SOURCE_SHA" --title "ZoraAITrainer $tag" --notes-file release-notes.md
           fi
           gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json url,assets
