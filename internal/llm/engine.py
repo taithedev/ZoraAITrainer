@@ -342,6 +342,8 @@ def main():
         s.add_argument('--accumulate',type=int,default=1); s.add_argument('--lr',type=float,default=None)
         s.add_argument('--save-every',type=int,default=100); s.add_argument('--log-every',type=int,default=1); s.set_defaults(run=project)
     s=sub.add_parser('project-generate'); s.add_argument('folder'); s.add_argument('--prompt',default=''); s.add_argument('--tokens',type=int,default=100); s.add_argument('--temperature',type=float,default=0.8); s.add_argument('--device',default='auto'); s.set_defaults(run=project)
+    from instruction import register
+    register(sub)
     a=p.parse_args(); a.run(a)
 
 if __name__=='__main__': main()
