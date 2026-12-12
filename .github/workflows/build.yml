@@ -77,6 +77,9 @@ jobs:
             done
           done
           ./dist/ZoraAITrainer-linux-x64 llm --help
+          printf 'clear\nhelp\nexit\n' | NO_COLOR=1 ./dist/ZoraAITrainer-linux-x64 > menu-smoke.txt
+          grep -F 'Model selection cleared. Saved files were not deleted.' menu-smoke.txt
+          grep -F 'ADVANCED COMMANDS' menu-smoke.txt
           (cd dist && sha256sum ZoraAITrainer-* > SHA256SUMS.txt)
       - name: Upload build artifacts
         uses: actions/upload-artifact@v4

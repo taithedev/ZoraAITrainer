@@ -67,8 +67,7 @@ func Run() {
 	}
 	pause:=false
 	for !in.Done {
-		if pause && console.Interactive() { in.Ask("
-Press Enter to return to Model Studio...") }
+		if pause && console.Interactive() { in.Ask("\nPress Enter to return to Model Studio...") }
 		if in.Done { return }
 		choice := console.Choose(in,activeName())
 		if in.Done { return }
