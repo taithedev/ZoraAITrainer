@@ -62,3 +62,7 @@ Validation uses deterministic sampled batches from a separate held-out byte rang
 Dataset folder imports now walk in deterministic order, prune ignored directories and reject output inside the source folder. Checkpoints clean up incomplete temporary files.
 
 The fullscreen menu paints an explicit RGB #000000 background, uses a live rainbow orb on wide terminals, and displays command suggestions as you type. Tab cycles matching commands, Enter runs the selected command and Esc clears input. Narrow or noninteractive terminals use a text fallback. Window chrome and terminal opacity are controlled by the terminal host. The active model is a selected project/checkpoint; transformer weights are loaded by the backend when needed. Clear Model never deletes checkpoints.
+
+## Credits
+
+Developed by Zuzify, with AI-assisted contributions from OpenAI ChatGPT, including the orbital console, command autocomplete, and model workflow improvements.
