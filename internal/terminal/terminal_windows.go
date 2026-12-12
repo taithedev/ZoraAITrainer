@@ -44,7 +44,7 @@ func RawInput() (func(),bool) {
 	var mode uint32
 	r,_,_:=get.Call(h,uintptr(unsafe.Pointer(&mode)))
 	if r==0 { return nil,false }
-	r,_,_ = set.Call(h,uintptr(mode &^ (2|4)))
+	r,_,_ = set.Call(h,uintptr((mode &^ (2|4)) | 0x0200))
 	if r==0 { return nil,false }
 	return func(){ set.Call(h,uintptr(mode)) },true
 }

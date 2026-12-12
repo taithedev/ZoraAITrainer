@@ -326,6 +326,9 @@ def project(a):
         tmp=manifest.with_suffix('.partial')
         tmp.write_text(json.dumps(info,indent=2),encoding='utf-8')
         os.replace(tmp,manifest)
+        if a.create_only:
+            print(f'Created model project: {root}. Choose Train Model to begin.',flush=True)
+            return
     else:
         info=json.loads(manifest.read_text(encoding='utf-8'))
         if info.get('format')!=1: raise ValueError('Unsupported project format')
@@ -344,6 +347,7 @@ def project(a):
         return
     if a.cmd=='project-generate':
         a.model=str(best_path(model) if a.best else model)
+        if not Path(a.model).is_file(): raise ValueError('No trained checkpoint. Train the model first.')
         return generate(a)
     for k,v in info['architecture'].items(): setattr(a,k,v)
     a.data=str(dataset); a.output=str(model); a.resume=str(model) if model.exists() else None
@@ -371,6 +375,15 @@ def generate(a):
                 ids.append(torch.multinomial(F.softmax(logits,dim=-1),1).item())
     print(bytes(ids[start:]).decode('utf-8',errors='replace'))
 
+def inspect_checkpoint(a):
+    state=load(a.model,'cpu')
+    config=state['config']
+    model=Transformer(**config)
+    model.load_state_dict(state['model'])
+    print('CHECKPOINT | '+str(a.model))
+    print('Architecture: '+json.dumps(config,sort_keys=True))
+    print(f"Steps: {state['step']:,} | Parameters: {sum(p.numel() for p in model.parameters()):,}")
+
 def training_options(s):
     s.add_argument('--minutes',type=float,default=0)
     s.add_argument('--eval-batches',type=int,default=4)
@@ -392,13 +405,19 @@ def main():
     for name in ('project-new','project-resume'):
         s=sub.add_parser(name); s.add_argument('folder')
         if name=='project-new':
-            s.add_argument('source'); s.add_argument('--preset',choices=PRESETS,default='balanced')
+            s.add_argument('source'); s.add_argument('--preset',choices=PRESETS,default='balanced'); s.add_argument('--create-only',action='store_true')
         s.add_argument('--device',default='auto'); s.add_argument('--steps',type=int,default=None)
         s.add_argument('--batch',type=int,default=0); s.add_argument('--threads',type=int,default=0)
         s.add_argument('--accumulate',type=int,default=1); s.add_argument('--lr',type=float,default=0.0003)
         s.add_argument('--save-every',type=int,default=100); s.add_argument('--log-every',type=int,default=1); training_options(s); s.set_defaults(run=project)
     s=sub.add_parser('project-generate'); s.add_argument('folder'); s.add_argument('--prompt',default=''); s.add_argument('--tokens',type=int,default=100); s.add_argument('--temperature',type=float,default=0.8); s.add_argument('--device',default='auto'); s.add_argument('--best',action='store_true'); generation_options(s); s.set_defaults(run=project)
     s=sub.add_parser('project-inspect'); s.add_argument('folder'); s.set_defaults(run=project)
-    a=p.parse_args(); a.run(a)
+    s=sub.add_parser('inspect-checkpoint'); s.add_argument('--model',required=True); s.set_defaults(run=inspect_checkpoint)
+    a=p.parse_args()
+    try:
+        a.run(a)
+    except (ValueError,OSError,KeyError,RuntimeError,FloatingPointError) as exc:
+        print(f'ZORA ERROR: {exc}',file=sys.stderr)
+        sys.exit(1)
 
 if __name__=='__main__': main()

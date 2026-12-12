@@ -1,4 +1,4 @@
-# ZoraAITrainer 4.4 — Zuzify
+# ZoraAITrainer 4.5 — Zuzify
 
 Offline console training for Windows, Linux and macOS. MIT licensed. No account, credits, subscription or service-imposed training quota. Hardware, available disk space and time determine what can be trained.
 
@@ -8,7 +8,7 @@ Choose x64 for normal Intel/AMD PCs, arm64 for ARM devices. On macOS, choose x64
 
 ## Guided projects (recommended)
 
-Open Zora and choose 15. Paste or drag a destination folder path, then a dataset file or folder path. Choose Quick, Balanced or Large, training steps, device and batch size (blank uses automatic settings). The destination must be outside the dataset folder. Zora writes project.json, dataset.bin, model.pt and metrics.csv. Choose 16 to continue an existing project or 17 to generate text. Option 18 shows actual PyTorch device and GPU memory. Equivalent commands:
+Open Zora and choose Create Model (01). Pick a project folder, dataset and model size. This prepares a project without starting training. Choose Train Model (02) to start, Load Model (03) to select an existing project or checkpoint, Use Model (04) to generate, Clear Model (05) to unload without deleting files, or Model Studio (09) to inspect the selection. Type names instead of numbers if preferred. Tab cycles matching commands in the interactive menu. Equivalent commands:
 
 ```sh
 zora llm project-new ./my-ai ./data --preset balanced --steps 1000
@@ -23,7 +23,7 @@ Auto batch sizing estimates a CUDA batch and probes forward/backward memory; it 
 
 Install Python 3.10+ and PyTorch 2.2+ using the appropriate installation command at https://pytorch.org/get-started/locally/ (choose CUDA for a supported NVIDIA GPU). The Go executable embeds the Python engine; set `ZORA_PYTHON` to your Python executable if necessary. The legacy Go trainer requires neither Python nor PyTorch.
 
-Run the binary and choose 12 to prepare a text/code dataset, 13 to train a transformer, and 14 to generate text. Or use the CLI (replace `zora` with your executable path):
+Run the binary and choose Prepare Dataset to prepare a text/code dataset, or type Transformer Train and Transformer Generate for advanced checkpoint operations. Or use the CLI (replace `zora` with your executable path):
 
 ```sh
 zora llm prepare ./examples/training.txt dataset.bin
@@ -40,16 +40,16 @@ This is a foundational pretraining engine, not a production-scale distributed tr
 
 ## Legacy mode
 
-Menus 01–11 retain the v3 lightweight offline CPU trainer with its 32 MiB dataset limit and fixed small vocabulary. Existing `.zora` checkpoints remain usable; transformer models use `.pt` checkpoints instead.
+Named legacy commands under Advanced Commands retain the v3 lightweight offline CPU trainer with its 32 MiB dataset limit and fixed small vocabulary. Existing `.zora` checkpoints remain usable; transformer models use `.pt` checkpoints instead.
 
 ## Build & releases
 
 Go 1.23+: `go test ./...` then `go build -o ZoraAITrainer ./cmd/zora`. The release workflow runs on each main-branch push and publishes six cross-platform binaries with checksums after successful tests. Binaries are unsigned.
 
 
-## Model Studio 4.4
+## Model Studio 4.5
 
-The interactive menu shows a live procedural energy core with three large rotating rainbow orbital rings in a separate right-side panel. It uses true-color Unicode half-block rendering rather than a static image or a robot. Terminals narrower than 104 columns or shorter than 20 rows use the traditional text menu. Set ZORA_NO_ORB=1 or NO_COLOR=1 to disable the animation. Option 19 inspects a project, its checkpoints and the latest recorded metrics. Options 15 and 16 accept a duration in minutes or a step limit; time limits are checked between optimizer updates and may be exceeded by evaluation or saving.
+The interactive menu shows a live procedural energy core with three large rotating rainbow orbital rings in a separate right-side panel. It uses true-color Unicode half-block rendering rather than a static image or a robot. Terminals narrower than 104 columns or shorter than 20 rows use the traditional text menu. Set ZORA_NO_ORB=1 or NO_COLOR=1 to disable the animation. Model Studio inspects a project, its checkpoints and the latest recorded metrics. Train Model and Resume Training accept a duration in minutes or a step limit; time limits are checked between optimizer updates and may be exceeded by evaluation or saving.
 
 ```sh
 zora llm project-resume ./my-ai --minutes 60
@@ -60,3 +60,5 @@ zora llm project-generate ./my-ai --prompt "Hello" --best --temperature 0
 Validation uses deterministic sampled batches from a separate held-out byte range when the corpus is sufficiently large. The best validation checkpoint is saved alongside the latest model. Existing checkpoint formats remain readable. New training logs report gradient norm, true loss-derived perplexity and peak allocated CUDA memory. A lower validation loss does not establish instruction-following ability.
 
 Dataset folder imports now walk in deterministic order, prune ignored directories and reject output inside the source folder. Checkpoints clean up incomplete temporary files.
+
+The fullscreen menu paints an explicit RGB #000000 background, uses a live rainbow orb on wide terminals, and displays command suggestions as you type. Tab cycles matching commands, Enter runs the selected command and Esc clears input. Narrow or noninteractive terminals use a text fallback. Window chrome and terminal opacity are controlled by the terminal host. The active model is a selected project/checkpoint; transformer weights are loaded by the backend when needed. Clear Model never deletes checkpoints.

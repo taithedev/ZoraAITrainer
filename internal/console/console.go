@@ -13,27 +13,29 @@ import (
 	"zora/internal/ui"
 )
 
-var entries = [][2]string{
-	{"01  Import file or folder","02  Train / continue"},
-	{"03  Generate text","04  Save checkpoint"},
-	{"05  Load checkpoint","06  System diagnostics"},
-	{"07  Demo dataset","08  Model details"},
-	{"09  Attach dataset to model","10  Supported formats"},
-	{"11  Evaluate legacy dataset","12  Prepare LLM dataset"},
-	{"13  Train transformer","14  Generate with transformer"},
-	{"15  Create AI project","16  Resume AI project"},
-	{"17  Test AI project","18  GPU / PyTorch diagnostics"},
-	{"19  Model Studio / inspect","00  Exit"},
-}
+const black="\x1b[48;2;0;0;0m"
+const normal="\x1b[0m"+black
+const cyan="\x1b[96m"
+const purple="\x1b[95m"
+const gray="\x1b[38;2;155;155;165m"
 
 func Header() {
 	ui.Init()
-	fmt.Printf("%sZORA / AI TRAINER%s  %s  |  ZUZIFY\n%s\nLocal training console  /  CPU / CUDA / Metal\nSTART HERE: 15 Create AI project | 19 Model Studio\n",ui.Cyan,ui.Reset,edition.Version,strings.Repeat("-",68))
+	fmt.Printf("%sZORA / AI TRAINER%s  %s  |  ZUZIFY\nLocal AI training  /  Create · Train · Use · Manage\n",ui.Cyan,ui.Reset,edition.Version)
 }
 
-func Menu() {
-	fmt.Println()
-	for _,row:=range entries { fmt.Printf("  %-31s %s\n",row[0],row[1]) }
+func Menu(active string) {
+	fmt.Println("\nACTIVE MODEL:",active)
+	for _,c:=range commands {
+		if c.Number!="" { fmt.Printf("  %s  %-21s %s\n",c.Number,c.Name,c.Description) }
+	}
+	fmt.Println("Type a number or command name.")
+}
+
+func Advanced() {
+	fmt.Println("\nADVANCED COMMANDS")
+	for _,c:=range commands { if c.Number=="" { fmt.Printf("  %-24s %s\n",c.Name,c.Description) } }
+	fmt.Println("Type any command name at the menu.")
 }
 
 func layout(cols,rows int)(x,y,w,h int) {
@@ -45,19 +47,30 @@ func layout(cols,rows int)(x,y,w,h int) {
 	return
 }
 
-func Choose(in *input.Reader) string {
+func clip(s string,n int) string {
+	var out []rune
+	for _,r:=range s {
+		if r<32||r==127 { continue }
+		if len(out)>=n { break }
+		out=append(out,r)
+	}
+	return string(out)
+}
+
+func Interactive() bool {
+	c,r:=terminal.Size()
+	i,e:=os.Stdin.Stat()
+	return e==nil&&i.Mode()&os.ModeCharDevice!=0&&c>=46&&r>=24&&ui.Cyan!=""
+}
+
+func Choose(in *input.Reader,active string) string {
+	if !Interactive() { Menu(active); return in.Ask("zora > ") }
 	cols,rows:=terminal.Size()
-	x,y,w,h:=layout(cols,rows)
-	if w==0||ui.Cyan==""||os.Getenv("ZORA_NO_ORB")!="" {
-		Menu()
-		return in.Ask("zora > ")
-	}
 	restore,ok:=terminal.RawInput()
-	if !ok {
-		Menu()
-		return in.Ask("zora > ")
-	}
-	fmt.Print("\x1b[?1049h\x1b[?25l")
+	if !ok { Menu(active); return in.Ask("zora > ") }
+	x,y,w,h:=layout(cols,rows)
+	if os.Getenv("ZORA_NO_ORB")!="" { w=0 }
+	fmt.Print("\x1b[?1049h\x1b[?25l"+normal)
 	clean:=func(){ fmt.Print("\x1b[0m\x1b[?25h\x1b[?1049l"); restore() }
 	defer clean()
 	sig:=make(chan os.Signal,1)
@@ -74,30 +87,68 @@ func Choose(in *input.Reader) string {
 	}()
 	ticker:=time.NewTicker(100*time.Millisecond)
 	defer ticker.Stop()
-	resize:=time.NewTicker(500*time.Millisecond)
+	resize:=time.NewTicker(750*time.Millisecond)
 	defer resize.Stop()
 	start:=time.Now()
 	choice:=""
+	var cycle []Command
+	cycleIndex:=0
+	left:=func()int{ if w>0 { return x-2 }; return max(1,cols-1) }
+	put:=func(b *strings.Builder,row int,text string){
+		if row<=rows { fmt.Fprintf(b,"\x1b[%d;1H%s%s",row,normal,strings.Repeat(" ",left())); fmt.Fprintf(b,"\x1b[%d;1H%s%s",row,normal,text) }
+	}
 	drawMenu:=func(){
 		var b strings.Builder
-		b.WriteString("\x1b[2J\x1b[H\x1b[96mZORA / AI TRAINER\x1b[0m  "+edition.Version+"  |  ZUZIFY")
-		b.WriteString("\x1b[2;1H"+strings.Repeat("─",min(65,max(1,cols-1))))
-		b.WriteString("\x1b[3;1HLOCAL MODEL STUDIO   /   CPU · CUDA · METAL")
-		b.WriteString("\x1b[4;1H\x1b[90m15 Create AI project  /  19 Inspect project\x1b[0m")
-		for i,row:=range entries { fmt.Fprintf(&b,"\x1b[%d;1H  %-31s %s",i+6,row[0],row[1]) }
-		b.WriteString("\x1b[18;1H\x1b[96mzora > \x1b[0m"+choice)
-		b.WriteString("\x1b[19;1H\x1b[90mEnter a menu number · Esc clears input\x1b[0m")
+		b.WriteString(normal+"\x1b[2J\x1b[H")
+		put(&b,1,cyan+clip("ZORA / AI TRAINER  "+edition.Version+"  |  ZUZIFY",left())+normal)
+		put(&b,2,purple+strings.Repeat("─",min(65,left()))+normal)
+		put(&b,3,gray+clip("Local AI Studio  /  CPU · CUDA · Metal",left())+normal)
+		put(&b,4,cyan+"ACTIVE: "+normal+clip(active,max(0,left()-8)))
+		put(&b,6,cyan+"QUICK ACTIONS"+normal)
+		for i,c:=range commands[:5] {
+			line:=fmt.Sprintf("  %s  %-18s",c.Number,c.Name)
+			desc:=""; if left()>28 { desc=gray+clip(c.Description,left()-len(line)-2)+normal }
+			put(&b,i+7,normal+line+"  "+desc)
+		}
+		put(&b,13,purple+"MODEL CONTROLS"+normal)
+		for i,c:=range commands[5:11] {
+			line:=fmt.Sprintf("  %s  %-18s",c.Number,c.Name)
+			desc:=""; if left()>28 { desc=gray+clip(c.Description,left()-len(line)-2)+normal }
+			put(&b,i+14,normal+line+"  "+desc)
+		}
+		fmt.Print(b.String())
+	}
+	drawPrompt:=func(){
+		var b strings.Builder
+		put(&b,21,cyan+"zora > "+normal+clip(choice,max(0,left()-10))+cyan+"▏"+normal)
+		put(&b,22,gray+clip("Type a command · Tab cycles matches · Enter runs",left())+normal)
+		matches:=Match(choice)
+		if len(cycle)>0 { matches=cycle }
+		available:=max(0,min(5,rows-23))
+		for i:=0;i<available;i++ {
+			line:=""
+			if i<len(matches) {
+				c:=matches[i]
+				selected:=i==0
+				if len(cycle)>0 { selected=i==cycleIndex }
+				prefix:="  "; if selected { prefix="› " }
+				line=prefix+c.Name
+				if left()>len(line)+4 { line+="  "+clip(c.Description,left()-len(line)-2) }
+				if selected { line=cyan+line+normal } else { line=gray+line+normal }
+			}
+			put(&b,23+i,line)
+		}
+		if len(matches)==0&&choice!="" { put(&b,23,gray+clip("No matching command. Type help for more.",left())+normal) }
 		fmt.Print(b.String())
 	}
 	drawOrb:=func(){
 		if w==0 { return }
 		var b strings.Builder
 		for i,line:=range mascot.Frame(w,h,time.Since(start).Seconds()) { fmt.Fprintf(&b,"\x1b[%d;%dH%s",y+i,x,line) }
-		if y+h<=rows { fmt.Fprintf(&b,"\x1b[%d;%dH\x1b[90mORBITAL CORE / LIVE\x1b[0m",y+h,x+max(0,(w-19)/2)) }
+		if y+h<=rows { fmt.Fprintf(&b,"\x1b[%d;%dH%s%sORBITAL CORE / LIVE%s",y+h,x+max(0,(w-19)/2),black,gray,normal) }
 		fmt.Print(b.String())
 	}
-	drawMenu()
-	drawOrb()
+	drawMenu(); drawPrompt(); drawOrb()
 	for {
 		select {
 		case <-ticker.C: drawOrb()
@@ -106,23 +157,30 @@ func Choose(in *input.Reader) string {
 			if c>0&&r>0&&(c!=cols||r!=rows) {
 				cols,rows=c,r
 				x,y,w,h=layout(cols,rows)
-				drawMenu()
-				drawOrb()
+				if os.Getenv("ZORA_NO_ORB")!="" { w=0 }
+				drawMenu(); drawPrompt(); drawOrb()
 			}
-		case <-sig:
-			clean()
-			os.Exit(130)
+		case <-sig: clean(); os.Exit(130)
 		case k:=<-keys:
 			if k.err!=nil { in.Done=true; return "" }
 			if k.b==3 { clean(); os.Exit(130) }
-			if k.b=='\n'||k.b=='\r' { return choice }
+			if k.b=='\n'||k.b=='\r' {
+				if _,ok:=Resolve(choice);!ok { m:=Match(choice);if len(m)==1 { return m[0].Name } }
+				return choice
+			}
 			switch {
-			case k.b==8||k.b==127: if len(choice)>0 { choice=choice[:len(choice)-1] }
-			case k.b==27: choice=""
-			case k.b>='0'&&k.b<='9': if len(choice)<2 { choice+=string(k.b) }
+			case k.b==9:
+				if len(cycle)==0 { cycle=Match(choice);cycleIndex=0 } else { cycleIndex=(cycleIndex+1)%len(cycle) }
+				if len(cycle)>0 { choice=cycle[cycleIndex].Name }
+			case k.b==8||k.b==127:
+				if len(choice)>0 { choice=choice[:len(choice)-1] }
+				cycle=nil
+			case k.b==27: choice="";cycle=nil
+			case k.b>=' '&&k.b<='~':
+				if len(choice)<64 { choice+=string(k.b) };cycle=nil
 			default: continue
 			}
-			fmt.Printf("\x1b[18;1H\x1b[2K\x1b[96mzora > \x1b[0m%s",choice)
+			drawPrompt()
 		}
 	}
 }

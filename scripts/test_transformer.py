@@ -32,6 +32,11 @@ with tempfile.TemporaryDirectory() as d:
     assert torch.load(model,map_location='cpu',weights_only=True)['step'] == 6
     run('generate','--model',model,'--prompt','Zora','--tokens',10,'--device','cpu')
     project=root/'project'
+    separate=root/'separate'
+    run('project-new',separate,sample,'--preset','quick','--create-only')
+    assert (separate/'project.json').is_file() and not (separate/'model.pt').exists()
+    run('project-resume',separate,'--steps',1,'--batch',2,'--device','cpu','--threads',2)
+    assert 'Steps: 1' in run('inspect-checkpoint','--model',separate/'model.pt')
     run('project-new',project,sample,'--preset','quick','--steps',2,'--batch',2,'--device','cpu','--threads',2)
     run('project-resume',project,'--steps',1,'--batch',2,'--device','cpu','--threads',2)
     assert torch.load(project/'model.pt',map_location='cpu',weights_only=True)['step']==3
