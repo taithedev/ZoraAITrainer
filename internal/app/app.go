@@ -46,8 +46,8 @@ func Run() {
 	preset := presets.All[0]
 	askPath := func() string { return paths.Clean(in.Ask("Dataset file or folder: ")) }
 	for !in.Done {
-		console.Menu()
-		choice := in.Ask("zora > ")
+		choice := console.Choose(in)
+		if in.Done { return }
 		switch strings.TrimLeft(choice, "0") {
 		case "15", "16":
 			folder := paths.Clean(in.Ask("AI project folder (paste or drag folder path): "))

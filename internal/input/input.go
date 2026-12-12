@@ -37,3 +37,5 @@ func (r *Reader) Int(p string, d, min, max int) int {
 	}
 	return d
 }
+
+func (r *Reader) Key() (byte, error) { return r.r.ReadByte() }

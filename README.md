@@ -1,4 +1,4 @@
-# ZoraAITrainer 4.3 — Zuzify
+# ZoraAITrainer 4.4 — Zuzify
 
 Offline console training for Windows, Linux and macOS. MIT licensed. No account, credits, subscription or service-imposed training quota. Hardware, available disk space and time determine what can be trained.
 
@@ -47,9 +47,9 @@ Menus 01–11 retain the v3 lightweight offline CPU trainer with its 32 MiB data
 Go 1.23+: `go test ./...` then `go build -o ZoraAITrainer ./cmd/zora`. The release workflow runs on each main-branch push and publishes six cross-platform binaries with checksums after successful tests. Binaries are unsigned.
 
 
-## Model Studio 4.3
+## Model Studio 4.4
 
-The terminal startup shows a robot with three independently color-cycling orbit circles on ANSI-capable interactive terminals. Redirected output and no-color terminals skip the animation. Option 19 inspects a project, its checkpoints and the latest recorded metrics. Options 15 and 16 accept a duration in minutes or a step limit; time limits are checked between optimizer updates and may be exceeded by evaluation or saving.
+The interactive menu shows a live procedural energy core with three large rotating rainbow orbital rings in a separate right-side panel. It uses true-color Unicode half-block rendering rather than a static image or a robot. Terminals narrower than 104 columns or shorter than 20 rows use the traditional text menu. Set ZORA_NO_ORB=1 or NO_COLOR=1 to disable the animation. Option 19 inspects a project, its checkpoints and the latest recorded metrics. Options 15 and 16 accept a duration in minutes or a step limit; time limits are checked between optimizer updates and may be exceeded by evaluation or saving.
 
 ```sh
 zora llm project-resume ./my-ai --minutes 60
@@ -58,3 +58,5 @@ zora llm project-generate ./my-ai --prompt "Hello" --best --temperature 0
 ```
 
 Validation uses deterministic sampled batches from a separate held-out byte range when the corpus is sufficiently large. The best validation checkpoint is saved alongside the latest model. Existing checkpoint formats remain readable. New training logs report gradient norm, true loss-derived perplexity and peak allocated CUDA memory. A lower validation loss does not establish instruction-following ability.
+
+Dataset folder imports now walk in deterministic order, prune ignored directories and reject output inside the source folder. Checkpoints clean up incomplete temporary files.

@@ -66,7 +66,8 @@ class Transformer(nn.Module):
 def prepare(source, output):
     source, output = Path(source).resolve(), Path(output).resolve()
     if not source.exists(): raise ValueError('Dataset does not exist')
-    if source == output: raise ValueError('Input and output must differ')
+    if source == output or (source.is_dir() and output.is_relative_to(source)):
+        raise ValueError('Dataset output must be outside the input folder')
     output.parent.mkdir(parents=True,exist_ok=True)
     tmp = output.with_suffix(output.suffix + '.partial')
     count = 0
@@ -76,7 +77,12 @@ def prepare(source, output):
         with tmp.open('wb') as dst:
             if source.is_file(): paths = [source]
             else:
-                paths = (Path(root)/name for root,dirs,files in os.walk(source) for name in files if not any(p.startswith('.') or p in SKIP for p in Path(root).relative_to(source).parts))
+                def walk():
+                    for root,dirs,files in os.walk(source):
+                        dirs[:]=sorted(d for d in dirs if not d.startswith('.') and d not in SKIP and not (Path(root)/d).is_symlink())
+                        for name in sorted(files):
+                            yield Path(root)/name
+                paths=walk()
             for p in paths:
                 if p.resolve() in (output,tmp) or p.is_symlink() or p.name.startswith('.') or p.suffix.lower().lstrip('.') not in FORMATS or any(s in p.name.lower() for s in ('secret','credential','password','private_key','api_key')): continue
                 with p.open('rb') as src:
@@ -95,8 +101,11 @@ def prepare(source, output):
 def save(path, model, opt, config, step, metadata=None):
     p=Path(path); p.parent.mkdir(parents=True,exist_ok=True)
     tmp=p.with_suffix(p.suffix+'.partial')
-    torch.save(dict(config=config,model=model.state_dict(),optimizer=opt.state_dict(),step=step,metadata=metadata or {}),tmp)
-    os.replace(tmp,p)
+    try:
+        torch.save(dict(config=config,model=model.state_dict(),optimizer=opt.state_dict(),step=step,metadata=metadata or {}),tmp)
+        os.replace(tmp,p)
+    finally:
+        tmp.unlink(missing_ok=True)
 
 def load(path, device):
     return torch.load(path,map_location=device,weights_only=True)

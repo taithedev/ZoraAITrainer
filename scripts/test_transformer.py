@@ -17,6 +17,15 @@ with tempfile.TemporaryDirectory() as d:
     sample.write_text('Zora trains a transformer.\n' * 80, encoding='utf-8')
     data, model = root/'dataset.bin', root/'model.pt'
     run('prepare', sample, data)
+    corpus=root/'corpus'
+    corpus.mkdir()
+    (corpus/'b.txt').write_text('beta',encoding='utf-8')
+    (corpus/'a.txt').write_text('alpha',encoding='utf-8')
+    (corpus/'node_modules').mkdir()
+    (corpus/'node_modules'/'ignored.txt').write_text('ignore',encoding='utf-8')
+    ordered=root/'ordered.bin'
+    run('prepare',corpus,ordered)
+    assert ordered.read_bytes()==b'alpha\nbeta\n'
     logs = run('train','--data',data,'--output',model,'--context',16,'--width',16,'--heads',2,'--layers',1,'--batch',2,'--steps',4,'--device','cpu')
     assert '✿ TRAIN' in logs and '❀ TRAIN' in logs and '❁ TRAIN' in logs
     run('train','--data',data,'--output',model,'--resume',model,'--steps',2,'--device','cpu')
