@@ -9,7 +9,35 @@ concurrency:
   group: zora-release-main
   cancel-in-progress: false
 jobs:
+  windows-checkpoints:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - name: Fetch exact commit
+        shell: bash
+        run: |
+          set -euo pipefail
+          case "${#GITHUB_SHA}" in
+            64) format=sha256 ;;
+            40) format=sha1 ;;
+            *) exit 1 ;;
+          esac
+          git init --object-format="$format" .
+          git remote add origin "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}.git"
+          git -c protocol.version=2 fetch --no-tags origin "+refs/heads/main:refs/remotes/origin/main"
+          git checkout --detach "$GITHUB_SHA"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - run: python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
+      - run: python -m pip install numpy
+      - name: Windows checkpoint and training regression tests
+        env:
+          PYTHONUTF8: '1'
+        run: python scripts/test_transformer.py
   release:
+    needs: windows-checkpoints
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
@@ -108,7 +136,7 @@ jobs:
           Python 3.10+ and PyTorch are required for transformer training, but not the legacy trainer.
           Windows Python launcher detection is automatic. Binaries are unsigned.
           OLED-black Model Studio, command autocomplete, separate model creation and training, active model selection, and legacy checkpoint support.
-          CPU transformer tests and target architecture checks passed.
+          Windows checkpoint regression tests, CPU transformer tests and target architecture checks passed. Includes unique checkpoint temporary files, sharing-violation retries and recovery checkpoint preservation.
           Source commit: $SOURCE_SHA
           EOF
           if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then

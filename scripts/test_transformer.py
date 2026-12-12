@@ -2,6 +2,8 @@ import os
 import subprocess
 import sys
 import tempfile
+import importlib.util
+from unittest.mock import patch
 from pathlib import Path
 import torch
 
@@ -10,6 +12,42 @@ env = dict(os.environ, OMP_NUM_THREADS='2', MKL_NUM_THREADS='2', PYTHONUTF8='1')
 
 def run(*args):
     return subprocess.check_output([sys.executable, str(engine), *map(str,args)], env=env, text=True, encoding='utf-8')
+
+spec=importlib.util.spec_from_file_location('zora_engine',engine)
+backend=importlib.util.module_from_spec(spec)
+spec.loader.exec_module(backend)
+
+with tempfile.TemporaryDirectory() as d:
+    root=Path(d)
+    config=dict(context=8,width=8,heads=2,layers=1)
+    model=backend.Transformer(**config)
+    opt=torch.optim.AdamW(model.parameters())
+    target=root/'model.best.pt'
+    stale=root/'model.best.pt.partial'
+    stale.write_bytes(b'old temporary data')
+    actual_replace=os.replace
+    attempts=[]
+    def locked_once(src,dst):
+        attempts.append(Path(src))
+        if len(attempts)==1: raise PermissionError('simulated sharing violation')
+        return actual_replace(src,dst)
+    with patch.object(backend.os,'replace',side_effect=locked_once), patch.object(backend.time,'sleep'):
+        backend.save(target,model,opt,config,1)
+    assert len(attempts)==2 and attempts[0]==attempts[1] and attempts[0]!=stale
+    assert stale.read_bytes()==b'old temporary data'
+    assert torch.load(target,map_location='cpu',weights_only=True)['step']==1
+    with patch.object(backend.os,'replace',side_effect=PermissionError('persistent lock')), patch.object(backend.time,'sleep'):
+        try:
+            backend.save(target,model,opt,config,2)
+        except OSError as exc:
+            assert 'recovery checkpoint retained' in str(exc)
+        else:
+            raise AssertionError('persistent lock not reported')
+    recover=list(root.glob('model.best.recovery-*.pt'))
+    assert len(recover)==1
+    assert torch.load(recover[0],map_location='cpu',weights_only=True)['step']==2
+    assert torch.load(target,map_location='cpu',weights_only=True)['step']==1
+    print('Checkpoint retry, stale temporary isolation, and recovery passed.')
 
 with tempfile.TemporaryDirectory() as d:
     root = Path(d)

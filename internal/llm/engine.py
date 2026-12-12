@@ -9,6 +9,7 @@ import csv
 import json
 import gc
 import sys
+import tempfile
 import torch
 from torch import nn
 from torch.nn import functional as F
@@ -98,14 +99,40 @@ def prepare(source, output):
         tmp.unlink(missing_ok=True)
     print(f'Prepared {count} files | {output.stat().st_size:,} bytes | {output}',flush=True)
 
+def replace_with_retry(src, dst):
+    for attempt in range(9):
+        try:
+            os.replace(src,dst)
+            return
+        except OSError as exc:
+            if not (isinstance(exc,PermissionError) or getattr(exc,'winerror',None) in (5,32,33)) or attempt==8:
+                raise
+            if attempt==0:
+                print(f'CHECKPOINT | file temporarily locked; retrying {Path(dst).name}',flush=True)
+            time.sleep(min(0.25*2**attempt,2.0))
+
 def save(path, model, opt, config, step, metadata=None):
     p=Path(path); p.parent.mkdir(parents=True,exist_ok=True)
-    tmp=p.with_suffix(p.suffix+'.partial')
+    tmp=None
+    complete=False
     try:
-        torch.save(dict(config=config,model=model.state_dict(),optimizer=opt.state_dict(),step=step,metadata=metadata or {}),tmp)
-        os.replace(tmp,p)
+        with tempfile.NamedTemporaryFile(mode='wb',dir=p.parent,prefix=p.stem+'.recovery-',suffix='.pt',delete=False) as stream:
+            tmp=Path(stream.name)
+            torch.save(dict(config=config,model=model.state_dict(),optimizer=opt.state_dict(),step=step,metadata=metadata or {}),stream)
+            stream.flush()
+            os.fsync(stream.fileno())
+        complete=True
+        replace_with_retry(tmp,p)
+    except OSError as exc:
+        if complete:
+            raise OSError(f'Could not replace {p}; complete recovery checkpoint retained at {tmp}: {exc}') from exc
+        raise
     finally:
-        tmp.unlink(missing_ok=True)
+        if tmp is not None and not complete:
+            try:
+                tmp.unlink(missing_ok=True)
+            except OSError as exc:
+                print(f'CHECKPOINT | could not remove incomplete file {tmp}: {exc}',file=sys.stderr,flush=True)
 
 def load(path, device):
     return torch.load(path,map_location=device,weights_only=True)
@@ -246,6 +273,7 @@ def train(a):
                 log_file=p.open('a',newline='',encoding='utf-8')
                 writer=csv.writer(log_file)
                 if header: writer.writerow(['step','loss','perplexity','bytes_per_second','seconds','vram_gib','validation_loss'])
+            saved_step=None
             try:
                 for _ in range(a.steps):
                     opt.zero_grad(set_to_none=True)
@@ -268,9 +296,14 @@ def train(a):
                     if validation!='':
                         best=metadata['best_validation']
                         if best is None or validation<best:
-                            metadata['best_validation']=validation
-                            save(best_path(a.output),model,opt,config,step,metadata)
-                            print(f'❁ BEST | validation {validation:.4f} | step {step:,}',flush=True)
+                            candidate=dict(metadata,best_validation=validation)
+                            try:
+                                save(best_path(a.output),model,opt,config,step,candidate)
+                            except (OSError,RuntimeError) as exc:
+                                print(f'CHECKPOINT WARNING | optional best save failed; training continues: {exc}',file=sys.stderr,flush=True)
+                            else:
+                                metadata=candidate
+                                print(f'❁ BEST | validation {validation:.4f} | step {step:,}',flush=True)
                     if step%a.log_every==0 or done==1 or final or validate_now:
                         rate=(step-last_step)*batch_size*context*a.accumulate/max(now-last,1e-9)
                         step_eta=elapsed*(a.steps-done)/done
@@ -287,15 +320,17 @@ def train(a):
                             writer.writerow([step,loss_value,perplexity(loss_value),rate,elapsed,vram,validation])
                             log_file.flush()
                         last,last_step=now,step; frame+=1
-                    if step%a.save_every==0 or final:
+                    if done==1 or step%a.save_every==0 or final:
                         save(a.output,model,opt,config,step,metadata)
+                        saved_step=step
                         print(f'❁ SAVE | step {step:,}',flush=True)
                     if final or (limit and time.monotonic()-started>=limit): break
             except KeyboardInterrupt:
                 print('Interrupted; saving last completed step.',flush=True)
             finally:
                 if log_file: log_file.close()
-            save(a.output,model,opt,config,step,metadata)
+            if saved_step!=step:
+                save(a.output,model,opt,config,step,metadata)
     print(f'Checkpoint: {a.output} | step {step}',flush=True)
 
 PRESETS={

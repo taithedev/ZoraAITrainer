@@ -66,3 +66,7 @@ The fullscreen menu paints an explicit RGB #000000 background, uses a live rainb
 ## Credits
 
 Developed by Zuzify, with AI-assisted contributions from OpenAI ChatGPT, including the orbital console, command autocomplete, and model workflow improvements.
+
+### Windows checkpoint recovery
+
+The trainer writes each checkpoint to a unique temporary file in the project folder, flushes and closes it before replacing the destination, and retries temporary sharing violations. A failed optional best-checkpoint save warns without aborting training. If a completed latest checkpoint cannot replace a locked destination, Zora reports the path of a preserved `.recovery-*.pt` file, which can be loaded explicitly. Do not run multiple trainers against the same project. For the NumPy warning, install it into the same Python interpreter as PyTorch (`py -3.12 -m pip install numpy` on Windows).
