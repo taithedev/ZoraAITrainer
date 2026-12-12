@@ -24,7 +24,7 @@ func candidates(goos, override string) []interpreter {
 		return []interpreter{{name: override}}
 	}
 	if goos == "windows" {
-		return []interpreter{{"py", []string{"-3.12"}}, {"py", []string{"-3"}}, {"python", nil}, {"python3", nil}}
+		return []interpreter{{"py", []string{"-3.12"}}, {"py", []string{"-3.11"}}, {"py", []string{"-3.10"}}, {"py", []string{"-3"}}, {"python", nil}, {"python3", nil}}
 	}
 	return []interpreter{{"python3", nil}, {"python", nil}}
 }
@@ -38,7 +38,7 @@ func resolve() (interpreter, error) {
 			continue
 		}
 		p.name = path
-		args := append(append([]string{}, p.args...), "-c", "import sys; assert sys.version_info >= (3,10); import torch; print(sys.executable)")
+		args := append(append([]string{}, p.args...), "-c", "import sys, struct; assert sys.version_info >= (3,10) and struct.calcsize('P') == 8; import torch; assert hasattr(torch.nn.functional, 'scaled_dot_product_attention'); print(sys.executable)")
 		ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 		out, err := exec.CommandContext(ctx, p.name, args...).CombinedOutput()
 		cancel()

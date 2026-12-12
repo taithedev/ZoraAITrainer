@@ -10,7 +10,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   windows-checkpoints:
-    runs-on: windows-latest
+    runs-on: windows-2025
     timeout-minutes: 30
     steps:
       - name: Fetch exact commit
@@ -27,15 +27,36 @@ jobs:
           git -c protocol.version=2 fetch --no-tags origin "+refs/heads/main:refs/remotes/origin/main"
           git checkout --detach "$GITHUB_SHA"
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache: false
       - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
+          architecture: x64
+      - run: go test ./...
       - run: python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
       - run: python -m pip install numpy
       - name: Windows checkpoint and training regression tests
         env:
           PYTHONUTF8: '1'
         run: python scripts/test_transformer.py
+      - name: Run native Windows x64 executable
+        shell: pwsh
+        run: |
+          $env:GOARCH = 'amd64'
+          $env:CGO_ENABLED = '0'
+          go build -buildvcs=false -trimpath -o ZoraAITrainer.exe ./cmd/zora
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          .\ZoraAITrainer.exe llm setup --help
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          .\ZoraAITrainer.exe llm doctor --device cpu
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $env:NO_COLOR = '1'
+          $output = @('clear','help','exit') | .\ZoraAITrainer.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (($output -join "`n") -notmatch 'ADVANCED COMMANDS') { throw 'Native menu test failed' }
   native-compatibility:
     strategy:
       fail-fast: false
@@ -153,17 +174,20 @@ jobs:
               mkdir -p "package/$name"
               cp "dist/$binary" README.md LICENSE "package/$name/"
               if [[ "$os" == windows ]]; then
+                cp scripts/Setup-Windows.cmd scripts/Setup-Windows.ps1 scripts/Launch-Zora.cmd "package/$name/"
                 (cd package && zip -q -r "../dist/$name.zip" "$name")
               else
                 tar -czf "dist/$name.tar.gz" -C package "$name"
               fi
             done
           done
+          cp dist/ZoraAITrainer-windows-x64.exe dist/ZoraAITrainer.exe
+          cp dist/ZoraAITrainer-windows-x64.zip dist/ZoraAITrainer-Windows-Recommended.zip
           ./dist/ZoraAITrainer-linux-x64 llm --help
           printf 'clear\nhelp\nexit\n' | NO_COLOR=1 ./dist/ZoraAITrainer-linux-x64 > menu-smoke.txt
           grep -F 'Model selection cleared. Saved files were not deleted.' menu-smoke.txt
           grep -F 'ADVANCED COMMANDS' menu-smoke.txt
-          (cd dist && sha256sum ZoraAITrainer-* > SHA256SUMS.txt)
+          (cd dist && sha256sum ZoraAITrainer-* ZoraAITrainer.exe > SHA256SUMS.txt)
       - name: Upload build artifacts
         uses: actions/upload-artifact@v4
         with:
@@ -179,8 +203,13 @@ jobs:
           set -euo pipefail
           tag="v4.5.${GITHUB_RUN_NUMBER}"
           cat > release-notes.md <<EOF
-          ## Choose your download
-          - **Windows Intel/AMD:** ZoraAITrainer-windows-x64.exe (or ZIP)
+          ## Recommended: Windows 10/11, 64-bit Intel or AMD
+          - **ZoraAITrainer.exe** — main standalone Windows x64 application.
+          - **ZoraAITrainer-Windows-Recommended.zip** — same application with guided runtime setup and launcher. Extract first.
+          - ZoraAITrainer-windows-x64.exe / .zip — explicit architecture names for the same builds.
+
+          ## Other platforms (optional)
+          - Use ARM64 only for an actual ARM-based computer.
           - **Windows ARM:** ZoraAITrainer-windows-arm64.exe (or ZIP)
           - **Intel Mac:** ZoraAITrainer-macOS-x64.tar.gz
           - **Apple Silicon Mac:** ZoraAITrainer-macOS-arm64.tar.gz
@@ -191,7 +220,7 @@ jobs:
           Python 3.10+ and PyTorch are required for transformer training, but not the legacy trainer.
           Windows Python launcher detection is automatic. Binaries are unsigned.
           OLED-black Model Studio, command autocomplete, separate model creation and training, active model selection, and legacy checkpoint support.
-          Windows, macOS and Linux ARM CPU regression tests and target architecture checks passed. GPU and Windows ARM training are not certified by CI. Includes unique checkpoint temporary files, sharing-violation retries and recovery checkpoint preservation.
+          Native Windows x64 executable, menu, Go and CPU transformer regression tests plus macOS and Linux ARM CPU tests and target architecture checks passed. GPU and Windows ARM training are not certified by CI. Includes unique checkpoint temporary files, sharing-violation retries and recovery checkpoint preservation.
           Source commit: $SOURCE_SHA
           EOF
           if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then

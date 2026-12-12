@@ -4,6 +4,8 @@ Offline console training for Windows, Linux and macOS. MIT licensed. No account,
 
 ## Download
 
+**Windows 10/11 Intel or AMD (recommended):** [ZoraAITrainer.exe](https://github.com/taithedev/ZoraAITrainer/releases/latest/download/ZoraAITrainer.exe) or [Windows ZIP with setup and launcher](https://github.com/taithedev/ZoraAITrainer/releases/latest/download/ZoraAITrainer-Windows-Recommended.zip). Extract the ZIP and run Setup-Windows.cmd if needed, then Launch-Zora.cmd. The setup requires an existing 64-bit Python installation and asks before installing dependencies. PowerShell execution policy may prevent the script from running; use the Runtime Setup menu or `llm setup` directly instead. The CPU runtime is the default, not a CUDA installer. Existing GPU-enabled Python environments are preserved and detected first. No administrator access is required for Zora's own private runtime.
+
 Choose x64 for normal Intel/AMD PCs, arm64 for ARM devices. On macOS, choose x64 for Intel Macs or arm64 for Apple Silicon. Windows has standalone EXE and ZIP downloads; macOS/Linux have tar.gz packages and standalone executables. Extract packages before running. Releases include SHA-256 checksums. On Windows the trainer detects the Python launcher (including Python 3.12) automatically.
 
 ## Guided projects (recommended)

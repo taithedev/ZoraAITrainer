@@ -7,6 +7,7 @@ func TestCandidates(t *testing.T) {
 	if len(w) < 3 || w[0].name != "py" || w[0].args[0] != "-3.12" {
 		t.Fatalf("missing Windows Python launcher: %v", w)
 	}
+	if len(w)<4 || w[1].args[0]!="-3.11" || w[2].args[0]!="-3.10" { t.Fatalf("missing older compatible Windows Python launchers: %v",w) }
 	if p := candidates("linux", "custom-python"); len(p) != 1 || p[0].name != "custom-python" {
 		t.Fatalf("override not respected: %v", p)
 	}

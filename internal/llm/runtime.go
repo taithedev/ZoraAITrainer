@@ -23,11 +23,26 @@ func runtimeCandidates() []interpreter {
     override:=os.Getenv("ZORA_PYTHON")
     list:=candidates(runtime.GOOS,override)
     if override!="" { return list }
+    list=append(list, installedWindowsPython()...)
     _,path,err:=managedPython()
     if err==nil {
         if _,err=os.Stat(path);err==nil { list=append(list,interpreter{name:path}) }
     }
     return list
+}
+
+func installedWindowsPython() []interpreter {
+    if runtime.GOOS!="windows" { return nil }
+    var out []interpreter
+    for _,root:=range []string{os.Getenv("LOCALAPPDATA"),os.Getenv("ProgramFiles")} {
+        if root=="" { continue }
+        for _,version:=range []string{"Python312","Python311","Python310","Python313","Python314"} {
+            for _,path:=range []string{filepath.Join(root,"Programs","Python",version,"python.exe"),filepath.Join(root,version,"python.exe")} {
+                if st,err:=os.Stat(path);err==nil && !st.IsDir() { out=append(out,interpreter{name:path}) }
+            }
+        }
+    }
+    return out
 }
 
 func setup(args ...string) error {
@@ -44,9 +59,9 @@ func setup(args ...string) error {
     if err!=nil { return err }
     if _,err=os.Stat(path);os.IsNotExist(err) {
         var found interpreter
-        for _,p:=range candidates(runtime.GOOS,os.Getenv("ZORA_PYTHON")) {
+        for _,p:=range runtimeCandidates() {
             ctx,cancel:=context.WithTimeout(context.Background(),30*time.Second)
-            err=exec.CommandContext(ctx,p.name,append(append([]string{},p.args...),"-c","import sys, venv; assert sys.version_info >= (3,10)")...).Run()
+            err=exec.CommandContext(ctx,p.name,append(append([]string{},p.args...),"-c","import sys, venv, struct; assert sys.version_info >= (3,10) and struct.calcsize('P') == 8")...).Run()
             cancel()
             if err==nil { found=p;break }
         }
@@ -63,7 +78,9 @@ func setup(args ...string) error {
     }
     fmt.Println("ZORA | Installing dependencies into",root)
     if err=run("-m","pip","install","--upgrade","pip");err!=nil { return err }
-    if err=run("-m","pip","install","numpy<2");err!=nil { return err }
+    numpy:="numpy"
+    if runtime.GOOS=="darwin" && runtime.GOARCH=="amd64" { numpy="numpy<2" }
+    if err=run("-m","pip","install",numpy);err!=nil { return err }
     if index=="" && runtime.GOOS!="darwin" { index="https://download.pytorch.org/whl/cpu" }
     pkg:="torch>=2.2"
     if runtime.GOOS=="darwin" && runtime.GOARCH=="amd64" { pkg="torch==2.2.2" }
