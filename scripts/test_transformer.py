@@ -22,4 +22,11 @@ with tempfile.TemporaryDirectory() as d:
     run('train','--data',data,'--output',model,'--resume',model,'--steps',2,'--device','cpu')
     assert torch.load(model,map_location='cpu',weights_only=True)['step'] == 6
     run('generate','--model',model,'--prompt','Zora','--tokens',10,'--device','cpu')
-    print('Transformer prepare, train, flower logging, resume, and inference passed.')
+    project=root/'project'
+    run('project-new',project,sample,'--preset','quick','--steps',2,'--batch',2,'--device','cpu','--threads',2)
+    run('project-resume',project,'--steps',1,'--batch',2,'--device','cpu','--threads',2)
+    assert torch.load(project/'model.pt',map_location='cpu',weights_only=True)['step']==3
+    assert (project/'project.json').is_file() and (project/'metrics.csv').is_file()
+    run('project-generate',project,'--prompt','Zora','--tokens',4,'--device','cpu')
+    run('doctor','--device','cpu','--threads',2)
+    print('Transformer and guided project prepare, train, flower logging, resume, metrics, diagnostics and inference passed.')

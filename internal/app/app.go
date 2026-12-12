@@ -49,6 +49,32 @@ func Run() {
 		console.Menu()
 		choice := in.Ask("zora > ")
 		switch strings.TrimLeft(choice, "0") {
+		case "15", "16":
+			folder := paths.Clean(in.Ask("AI project folder (paste or drag folder path): "))
+			if folder == "" || in.Done { break }
+			args := []string{"project-resume", folder}
+			if strings.TrimLeft(choice, "0") == "15" {
+				source := askPath()
+				if source == "" || in.Done { break }
+				fmt.Println("1 Quick test | 2 Balanced | 3 Large (more VRAM)")
+				preset := []string{"quick", "balanced", "large"}[in.Int("Model size", 2, 1, 3)-1]
+				args = []string{"project-new", folder, source, "--preset", preset}
+			}
+			steps := in.Ask("Training steps [1000]: ")
+			if steps != "" { args = append(args, "--steps", steps) }
+			device := in.Ask("Device [auto] (cuda / cpu / mps): ")
+			if device != "" { args = append(args, "--device", device) }
+			batch := in.Ask("Batch size [auto] (0 = auto): ")
+			if batch != "" { args = append(args, "--batch", batch) }
+			if in.Done { return }
+			if e := llm.Run(args...); e != nil { ui.Error(e) }
+		case "17":
+			folder := paths.Clean(in.Ask("AI project folder: "))
+			if folder == "" || in.Done { break }
+			prompt := in.Ask("Prompt: ")
+			if e := llm.Run("project-generate", folder, "--prompt", prompt); e != nil { ui.Error(e) }
+		case "18":
+			if e := llm.Run("doctor"); e != nil { ui.Error(e) }
 		case "1":
 			p := askPath()
 			r, e := corpus.Read(p)

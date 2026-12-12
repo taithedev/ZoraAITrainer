@@ -1,10 +1,23 @@
-# ZoraAITrainer 4.1 — Zuzify
+# ZoraAITrainer 4.2 — Zuzify
 
 Offline console training for Windows, Linux and macOS. MIT licensed. No account, credits, subscription or service-imposed training quota. Hardware, available disk space and time determine what can be trained.
 
 ## Download
 
 Choose x64 for normal Intel/AMD PCs, arm64 for ARM devices. On macOS, choose x64 for Intel Macs or arm64 for Apple Silicon. Windows has standalone EXE and ZIP downloads; macOS/Linux have tar.gz packages and standalone executables. Extract packages before running. Releases include SHA-256 checksums. On Windows the trainer detects the Python launcher (including Python 3.12) automatically.
+
+## Guided projects (recommended)
+
+Open Zora and choose 15. Paste or drag a destination folder path, then a dataset file or folder path. Choose Quick, Balanced or Large, training steps, device and batch size (blank uses automatic settings). The destination must be outside the dataset folder. Zora writes project.json, dataset.bin, model.pt and metrics.csv. Choose 16 to continue an existing project or 17 to generate text. Option 18 shows actual PyTorch device and GPU memory. Equivalent commands:
+
+```sh
+zora llm project-new ./my-ai ./data --preset balanced --steps 1000
+zora llm project-resume ./my-ai --steps 1000
+zora llm project-generate ./my-ai --prompt "Hello"
+zora llm doctor
+```
+
+Auto batch sizing estimates a CUDA batch and probes forward/backward memory; it is not a guarantee against later optimizer memory exhaustion. Lower batch or model size if memory runs out. CPU training uses available logical threads minus one by default; use --threads to override. CUDA uses BF16 when supported, TF32 and fused AdamW; disk-backed byte batches use contiguous buffer conversion and pinned transfers. Project metrics include real throughput, loss, ETA, VRAM allocation and held-out loss at checkpoint intervals when the dataset is large enough. These are not fabricated utilization figures. GPU utilization depends on model dimensions, data and hardware, and is not guaranteed to reach 100%. The project remains a byte-level decoder-only model trained from scratch, not pretrained fine-tuning.
 
 ## Transformer mode
 

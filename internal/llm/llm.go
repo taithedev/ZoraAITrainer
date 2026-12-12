@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"time"
 )
 
 //go:embed engine.py
@@ -48,7 +49,33 @@ func resolve() (interpreter, error) {
 }
 
 func Run(args ...string) error {
+	stop := make(chan struct{})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		info, err := os.Stderr.Stat()
+		if err != nil || info.Mode() & os.ModeCharDevice == 0 {
+			fmt.Fprintln(os.Stderr, "ZORA | Checking PyTorch runtime")
+			return
+		}
+		frames := []string{"✿", "❀", "❁", "❀"}
+		tick := time.NewTicker(120*time.Millisecond)
+		defer tick.Stop()
+		i := 0
+		for {
+			fmt.Fprintf(os.Stderr, "\r%s ZORA | Loading Python / PyTorch ...", frames[i%len(frames)])
+			i++
+			select {
+			case <-stop:
+				fmt.Fprint(os.Stderr, "\r                                              \r")
+				return
+			case <-tick.C:
+			}
+		}
+	}()
 	p, err := resolve()
+	close(stop)
+	<-done
 	if err != nil {
 		return err
 	}

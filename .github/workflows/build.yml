@@ -63,7 +63,7 @@ jobs:
               if [[ "$arch" == amd64 ]]; then label="x64"; fi
               name="ZoraAITrainer-$platform-$label"
               binary="$name$suffix"
-              GOOS="$os" GOARCH="$arch" CGO_ENABLED=0 go build -buildvcs=false -trimpath -ldflags "-s -w -X zora/internal/edition.Version=4.1.${GITHUB_RUN_NUMBER}" -o "dist/$binary" ./cmd/zora
+              GOOS="$os" GOARCH="$arch" CGO_ENABLED=0 go build -buildvcs=false -trimpath -ldflags "-s -w -X zora/internal/edition.Version=4.2.${GITHUB_RUN_NUMBER}" -o "dist/$binary" ./cmd/zora
               test -s "dist/$binary"
               go version -m "dist/$binary" | grep -F "GOARCH=$arch"
               go version -m "dist/$binary" | grep -F "GOOS=$os"
@@ -91,7 +91,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          tag="v4.1.${GITHUB_RUN_NUMBER}"
+          tag="v4.2.${GITHUB_RUN_NUMBER}"
           cat > release-notes.md <<EOF
           ## Choose your download
           - **Windows Intel/AMD:** ZoraAITrainer-windows-x64.exe (or ZIP)
@@ -104,6 +104,7 @@ jobs:
           x64 means regular 64-bit Intel or AMD processors. Extract the archive before running.
           Python 3.10+ and PyTorch are required for transformer training, but not the legacy trainer.
           Windows Python launcher detection is automatic. Binaries are unsigned.
+          New guided AI projects, automatic CUDA batch calibration, faster tensor loading, flower animation and persistent CSV metrics.
           CPU transformer tests and target architecture checks passed.
           Source commit: $SOURCE_SHA
           EOF
