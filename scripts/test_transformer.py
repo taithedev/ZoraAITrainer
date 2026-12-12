@@ -96,3 +96,39 @@ with tempfile.TemporaryDirectory() as d:
     run('train','--data',data,'--output',timed,'--context',16,'--width',16,'--heads',2,'--layers',1,'--batch',2,'--minutes',0.0001,'--device','cpu','--threads',2)
     assert torch.load(timed,map_location='cpu',weights_only=True)['step'] >= 1
     print('Transformer and guided project prepare, train, flower logging, resume, metrics, diagnostics and inference passed.')
+
+# AutoTrain: actual learning, automatic selection, checkpoint resume, and source mismatch protection.
+with tempfile.TemporaryDirectory() as d:
+    root = Path(d)
+    source = root / 'train.txt'
+    source.write_text('abcabcabcabc\n' * 200, encoding='utf-8')
+    project = root / 'auto model'
+    logs = run('autotrain', project, source, '--steps', 60, '--batch', 4,
+               '--device', 'cpu', '--threads', 2, '--save-every', 20)
+    state = backend.load(project / 'model.pt', 'cpu')
+    assert state['step'] == 60
+    assert 'AUTO |' in logs and 'BEST |' in logs
+    assert (project / 'metrics.csv').exists()
+    assert not (project / '.autotrain.lock').exists()
+    # Verify that the learned distribution actually improves on held-out repetitive text.
+    torch.set_num_threads(2)
+    torch.manual_seed(42)
+    initial = backend.Transformer(**state['config'])
+    learned = backend.Transformer(**state['config'])
+    learned.load_state_dict(state['model'])
+    context = state['config']['context']
+    data = (project / 'dataset.bin').read_bytes()
+    seq = torch.tensor([list(data[-context-1:])], dtype=torch.long)
+    with torch.inference_mode():
+        before = backend.token_loss(initial, seq[:, :-1], seq[:, 1:]).item()
+        after = backend.token_loss(learned, seq[:, :-1], seq[:, 1:]).item()
+    assert after < before - 0.5, (before, after)
+    run('autotrain', project, source, '--steps', 2, '--batch', 4, '--device', 'cpu', '--threads', 2)
+    assert backend.load(project / 'model.pt', 'cpu')['step'] == 62
+    other = root / 'other.txt'
+    other.write_text('different data', encoding='utf-8')
+    rejected = subprocess.run([sys.executable, str(engine), 'autotrain', str(project), str(other)],
+                              env=env, capture_output=True, text=True, encoding='utf-8')
+    assert rejected.returncode != 0 and 'different dataset' in rejected.stderr
+    assert backend.load(project / 'model.pt', 'cpu')['step'] == 62
+    print(f'AutoTrain learning verified: held-out loss {before:.3f} -> {after:.3f}; resume and source guard passed.')

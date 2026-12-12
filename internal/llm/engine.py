@@ -290,6 +290,8 @@ def train(a):
                 writer=csv.writer(log_file)
                 if header: writer.writerow(['step','loss','perplexity','bytes_per_second','seconds','vram_gib','validation_loss'])
             saved_step=None
+            stale_evals=0
+            patience=getattr(a, 'early_stop', 0)
             try:
                 for _ in range(a.steps):
                     opt.zero_grad(set_to_none=True)
@@ -311,7 +313,8 @@ def train(a):
                     validation=validation_loss() if validate_now else ''
                     if validation!='':
                         best=metadata['best_validation']
-                        if best is None or validation<best:
+                        if best is None or validation < best:
+                            stale_evals=0
                             candidate=dict(metadata,best_validation=validation)
                             try:
                                 save(best_path(a.output),model,opt,config,step,candidate)
@@ -320,6 +323,11 @@ def train(a):
                             else:
                                 metadata=candidate
                                 print(f'❁ BEST | validation {validation:.4f} | step {step:,}',flush=True)
+                        else:
+                            stale_evals += 1
+                        if patience and stale_evals >= patience:
+                            final = True
+                            print(f'❁ EARLY STOP | no validation improvement for {stale_evals} evaluations', flush=True)
                     if step%a.log_every==0 or done==1 or final or validate_now:
                         rate=(step-last_step)*batch_size*context*a.accumulate/max(now-last,1e-9)
                         step_eta=elapsed*(a.steps-done)/done
@@ -355,6 +363,61 @@ PRESETS={
     'large': dict(context=512,width=768,heads=12,layers=12)
 }
 
+def auto_preset(device, size):
+    # Prefer smaller models for small corpora, regardless of GPU capacity.
+    if device.type == 'cuda':
+        free, _ = torch.cuda.mem_get_info(device)
+        if size >= 100_000_000 and free >= 16 * 2**30:
+            return 'large'
+        if size >= 5_000_000 and free >= 4 * 2**30:
+            return 'balanced'
+    if device.type in ('mps', 'xpu') and size >= 5_000_000:
+        return 'balanced'
+    return 'quick'
+
+
+def autotraining(a):
+    root = Path(a.folder).expanduser().resolve()
+    source = Path(a.source).expanduser().resolve()
+    if not source.exists():
+        raise ValueError('Dataset does not exist')
+    manifest = root / 'project.json'
+    if source.is_dir() and (root == source or root.is_relative_to(source)):
+        raise ValueError('Choose a model folder outside the dataset directory')
+    # Avoid replacing an existing model or racing another AutoTrain process.
+    root.mkdir(parents=True, exist_ok=True)
+    lock = root / '.autotrain.lock'
+    try:
+        lock.mkdir()
+    except FileExistsError as exc:
+        raise ValueError(f'AutoTrain lock exists: {lock}. Remove it only after confirming no training process is running.') from exc
+    try:
+        if manifest.exists():
+            info = json.loads(manifest.read_text(encoding='utf-8'))
+            if info.get('format') != 1:
+                raise ValueError('Unsupported project format')
+            if Path(info['source']).resolve() != source:
+                raise ValueError('Existing project uses a different dataset. Use a new model folder to train on that dataset.')
+            if not (root / 'dataset.bin').is_file():
+                raise ValueError('Existing project is missing its prepared dataset')
+            print('✿ AUTO | resuming existing project using its prepared dataset snapshot', flush=True)
+            a.cmd = 'project-resume'
+        else:
+            a.cmd = 'project-new'
+            a.preset = 'auto'
+            a.create_only = False
+        d = device_for(a.device)
+        a.device = str(d)
+        if a.steps is None and not a.minutes:
+            a.steps = 1000
+        a.early_stop = 5
+        a.save_every = min(a.save_every, 100)
+        print(f'✿ AUTO | device {d} | model folder {root}', flush=True)
+        project(a)
+    finally:
+        lock.rmdir()
+
+
 def project(a):
     root=Path(a.folder).expanduser().resolve()
     manifest=root/'project.json'
@@ -370,9 +433,18 @@ def project(a):
         if any(p.exists() for p in (manifest,dataset,model,metrics)):
             raise ValueError('Project already exists or folder contains reserved files; choose another folder')
         prepare(source,dataset)
+        size = dataset.stat().st_size
+        if a.preset == 'auto':
+            a.preset = auto_preset(device_for(a.device), size)
+            if size < 100_000:
+                print('DATA WARNING | Small dataset: useful for experiments, not a general-purpose assistant.', flush=True)
         settings=PRESETS[a.preset].copy()
-        # Small corpora can still be used for functional testing.
-        settings['context']=min(settings['context'],dataset.stat().st_size-1)
+        # Reserve sufficient bytes for an independent validation window when possible.
+        max_context = max(1, size // 20 - 1) if size >= 40 else size - 1
+        if getattr(a, 'early_stop', 0):
+            settings['context'] = min(settings['context'], max_context)
+        else:
+            settings['context']=min(settings['context'],size-1)
         info=dict(format=1,architecture=settings,preset=a.preset,source=str(source))
         tmp=manifest.with_suffix('.partial')
         tmp.write_text(json.dumps(info,indent=2),encoding='utf-8')
@@ -461,6 +533,17 @@ def main():
         s.add_argument('--batch',type=int,default=0); s.add_argument('--threads',type=int,default=0)
         s.add_argument('--accumulate',type=int,default=1); s.add_argument('--lr',type=float,default=0.0003)
         s.add_argument('--save-every',type=int,default=100); s.add_argument('--log-every',type=int,default=1); training_options(s); s.set_defaults(run=project)
+    s=sub.add_parser('autotrain', help='Automatically prepare, size, train or resume a model project')
+    s.add_argument('folder'); s.add_argument('source')
+    s.add_argument('--device', default='auto')
+    s.add_argument('--steps', type=int, default=None)
+    s.add_argument('--batch', type=int, default=0)
+    s.add_argument('--threads', type=int, default=0)
+    s.add_argument('--accumulate', type=int, default=1)
+    s.add_argument('--lr', type=float, default=0.0003)
+    s.add_argument('--save-every', type=int, default=100)
+    s.add_argument('--log-every', type=int, default=10)
+    training_options(s); s.set_defaults(run=autotraining)
     s=sub.add_parser('project-generate'); s.add_argument('folder'); s.add_argument('--prompt',default=''); s.add_argument('--tokens',type=int,default=100); s.add_argument('--temperature',type=float,default=0.8); s.add_argument('--device',default='auto'); s.add_argument('--best',action='store_true'); generation_options(s); s.set_defaults(run=project)
     s=sub.add_parser('project-inspect'); s.add_argument('folder'); s.set_defaults(run=project)
     s=sub.add_parser('inspect-checkpoint'); s.add_argument('--model',required=True); s.set_defaults(run=inspect_checkpoint)

@@ -167,7 +167,7 @@ jobs:
               if [[ "$arch" == amd64 ]]; then label="x64"; fi
               name="ZoraAITrainer-$platform-$label"
               binary="$name$suffix"
-              GOOS="$os" GOARCH="$arch" CGO_ENABLED=0 go build -buildvcs=false -trimpath -ldflags "-s -w -X zora/internal/edition.Version=4.5.${GITHUB_RUN_NUMBER}" -o "dist/$binary" ./cmd/zora
+              GOOS="$os" GOARCH="$arch" CGO_ENABLED=0 go build -buildvcs=false -trimpath -ldflags "-s -w -X zora/internal/edition.Version=4.6.${GITHUB_RUN_NUMBER}" -o "dist/$binary" ./cmd/zora
               test -s "dist/$binary"
               go version -m "dist/$binary" | grep -F "GOARCH=$arch"
               go version -m "dist/$binary" | grep -F "GOOS=$os"
@@ -201,7 +201,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          tag="v4.5.${GITHUB_RUN_NUMBER}"
+          tag="v4.6.${GITHUB_RUN_NUMBER}"
           cat > release-notes.md <<EOF
           ## Recommended: Windows 10/11, 64-bit Intel or AMD
           - **ZoraAITrainer.exe** — main standalone Windows x64 application.
@@ -219,7 +219,7 @@ jobs:
           x64 means regular 64-bit Intel or AMD processors. Extract the archive before running.
           Python 3.10+ and PyTorch are required for transformer training, but not the legacy trainer.
           Windows Python launcher detection is automatic. Binaries are unsigned.
-          OLED-black Model Studio, command autocomplete, separate model creation and training, active model selection, and legacy checkpoint support.
+          Two-input AutoTrain with automatic architecture and device selection, checkpoint resume, held-out validation, early stopping and a learning regression test. OLED-black Model Studio, command autocomplete, separate model creation and training, active model selection, and legacy checkpoint support.
           Native Windows x64 executable, menu, Go and CPU transformer regression tests plus macOS and Linux ARM CPU tests and target architecture checks passed. GPU and Windows ARM training are not certified by CI. Includes unique checkpoint temporary files, sharing-violation retries and recovery checkpoint preservation.
           Source commit: $SOURCE_SHA
           EOF

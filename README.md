@@ -76,3 +76,7 @@ The trainer writes each checkpoint to a unique temporary file in the project fol
 ## Code signing policy
 
 Windows releases are currently unsigned. See [the release signing policy and application preparation](docs/CODE-SIGNING.md) for build provenance, verification, and the proposed signing process. No trusted signing service has been approved or configured yet.
+
+## AutoTrain (4.6)
+
+Choose **12 AutoTrain** in Model Studio, enter a model folder and a dataset file or folder, and training starts without other questions. CLI: `ZoraAITrainer.exe autotrain "C:\\Models\\MyAI" "C:\\Datasets\\coding.txt"` (or `zora llm autotrain <folder> <dataset>`). Requires a working PyTorch runtime. AutoTrain selects a conservative architecture based on dataset size and detected accelerator, automatically calibrates CUDA batches, trains for up to 1,000 optimizer steps by default, validates on held-out bytes when possible, saves best/latest checkpoints and stops early after five validation evaluations without improvement. Ctrl+C requests checkpoint saving. Use `--steps` or `--minutes` for a different budget. Reusing the same project and source path resumes the prepared snapshot; source edits are not imported automatically. Choose a new project for a different dataset. A dataset directory must not contain the project directory. A small dataset trains a small byte-level language model, not a general-purpose coding assistant; real capability requires enough high-quality data, compute and evaluation. AutoTrain does not download pretrained weights.

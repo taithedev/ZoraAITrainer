@@ -30,6 +30,13 @@ import (
 )
 
 func Run() {
+	if len(os.Args) > 1 && strings.EqualFold(os.Args[1], "autotrain") {
+		if err := llm.Run(append([]string{"autotrain"}, os.Args[2:]...)...); err != nil {
+			ui.Error(err)
+			os.Exit(1)
+		}
+		return
+	}
 	if len(os.Args) > 1 && os.Args[1] == "llm" {
 		if err := llm.Run(os.Args[2:]...); err != nil {
 			ui.Error(err)
@@ -78,6 +85,16 @@ func Run() {
 		}
 		pause=true
 		switch id {
+		case "autotrain":
+			folder := paths.Clean(in.Ask("Model folder: "))
+			if folder == "" || in.Done { break }
+			source := askPath()
+			if source == "" || in.Done { break }
+			if e := llm.Run("autotrain", folder, source); e != nil { ui.Error(e) } else {
+				activeProject, activeCheckpoint = folder, ""
+				m = nil; ids = nil
+				fmt.Println("AutoTrain complete. Choose Use Model to generate text.")
+			}
 		case "create":
 			folder:=paths.Clean(in.Ask("New model project folder: "))
 			if folder==""||in.Done { break }

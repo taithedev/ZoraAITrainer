@@ -105,26 +105,26 @@ func Choose(in *input.Reader,active string) string {
 		put(&b,3,gray+clip("Local AI Studio  /  CPU · CUDA · Metal",left())+normal)
 		put(&b,4,cyan+"ACTIVE: "+normal+clip(active,max(0,left()-8)))
 		put(&b,6,cyan+"QUICK ACTIONS"+normal)
-		for i,c:=range commands[:5] {
+		for i,c:=range commands[:6] {
 			line:=fmt.Sprintf("  %s  %-18s",c.Number,c.Name)
 			desc:=""; if left()>28 { desc=gray+clip(c.Description,left()-len(line)-2)+normal }
 			put(&b,i+7,normal+line+"  "+desc)
 		}
-		put(&b,13,purple+"MODEL CONTROLS"+normal)
-		for i,c:=range commands[5:11] {
+		put(&b,14,purple+"MODEL CONTROLS"+normal)
+		for i,c:=range commands[6:12] {
 			line:=fmt.Sprintf("  %s  %-18s",c.Number,c.Name)
 			desc:=""; if left()>28 { desc=gray+clip(c.Description,left()-len(line)-2)+normal }
-			put(&b,i+14,normal+line+"  "+desc)
+			put(&b,i+15,normal+line+"  "+desc)
 		}
 		fmt.Print(b.String())
 	}
 	drawPrompt:=func(){
 		var b strings.Builder
-		put(&b,21,cyan+"zora > "+normal+clip(choice,max(0,left()-10))+cyan+"▏"+normal)
-		put(&b,22,gray+clip("Type a command · Tab cycles matches · Enter runs",left())+normal)
+		put(&b,22,cyan+"zora > "+normal+clip(choice,max(0,left()-10))+cyan+"▏"+normal)
+		put(&b,23,gray+clip("Type a command · Tab cycles matches · Enter runs",left())+normal)
 		matches:=Match(choice)
 		if len(cycle)>0 { matches=cycle }
-		available:=max(0,min(5,rows-23))
+		available:=max(0,min(5,rows-24))
 		for i:=0;i<available;i++ {
 			line:=""
 			if i<len(matches) {
@@ -136,9 +136,9 @@ func Choose(in *input.Reader,active string) string {
 				if left()>len(line)+4 { line+="  "+clip(c.Description,left()-len(line)-2) }
 				if selected { line=cyan+line+normal } else { line=gray+line+normal }
 			}
-			put(&b,23+i,line)
+			put(&b,24+i,line)
 		}
-		if len(matches)==0&&choice!="" { put(&b,23,gray+clip("No matching command. Type help for more.",left())+normal) }
+		if len(matches)==0&&choice!="" { put(&b,24,gray+clip("No matching command. Type help for more.",left())+normal) }
 		fmt.Print(b.String())
 	}
 	drawOrb:=func(){
