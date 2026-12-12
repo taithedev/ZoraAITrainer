@@ -13,24 +13,24 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
-      - name: Fetch main branch
-        uses: actions/checkout@v5
-        with:
-          ref: refs/heads/main
-          fetch-depth: 0
-          persist-credentials: false
-      - name: Select source snapshot
+      - name: Fetch exact commit with matching Git object format
         id: source
         shell: bash
         run: |
           set -euo pipefail
-          if git cat-file -e "${GITHUB_SHA}^{commit}" 2>/dev/null; then
-            git checkout --detach "$GITHUB_SHA"
-          else
-            echo "::notice::Event commit unavailable in Git; using fetched main snapshot."
-          fi
-          git rev-parse HEAD
-          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          case "${#GITHUB_SHA}" in
+            64) format=sha256 ;;
+            40) format=sha1 ;;
+            *) echo "::error::Unsupported commit hash length"; exit 1 ;;
+          esac
+          git init --object-format="$format" .
+          git remote add origin "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}.git"
+          git -c protocol.version=2 fetch --no-tags origin "+refs/heads/main:refs/remotes/origin/main"
+          git checkout --detach "$GITHUB_SHA"
+          actual="$(git rev-parse HEAD)"
+          test "$actual" = "$GITHUB_SHA"
+          echo "sha=$actual" >> "$GITHUB_OUTPUT"
+          echo "Checked out $actual using $(git rev-parse --show-object-format)"
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
@@ -56,7 +56,7 @@ jobs:
               suffix=""
               if [[ "$os" == windows ]]; then suffix=".exe"; fi
               name="ZoraAITrainer-$os-$arch$suffix"
-              GOOS="$os" GOARCH="$arch" CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X zora/internal/edition.Version=4.0.${GITHUB_RUN_NUMBER}" -o "dist/$name" ./cmd/zora
+              GOOS="$os" GOARCH="$arch" CGO_ENABLED=0 go build -buildvcs=false -trimpath -ldflags "-s -w -X zora/internal/edition.Version=4.0.${GITHUB_RUN_NUMBER}" -o "dist/$name" ./cmd/zora
               test -s "dist/$name"
             done
           done
