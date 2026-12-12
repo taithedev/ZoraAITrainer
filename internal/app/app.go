@@ -1,91 +1,122 @@
 package app
 
 import (
-	"bufio"
 	"fmt"
 	"os"
-	"strconv"
 	"strings"
 	"time"
-	"zora/internal/data"
+	"zora/internal/cliargs"
+	"zora/internal/console"
+	"zora/internal/corpus"
+	"zora/internal/coverage"
 	"zora/internal/demo"
-	"zora/internal/eta"
-	"zora/internal/metrics"
+	"zora/internal/diagnostics"
+	"zora/internal/evaluation"
+	"zora/internal/input"
+	"zora/internal/interrupt"
+	"zora/internal/languages"
+	"zora/internal/logpath"
 	"zora/internal/model"
-	"zora/internal/parameters"
 	"zora/internal/paths"
-	"zora/internal/settings"
-	"zora/internal/speed"
+	"zora/internal/presets"
+	"zora/internal/reports"
+	"zora/internal/runlog"
+	"zora/internal/status"
 	"zora/internal/store"
+	"zora/internal/telemetry"
 	"zora/internal/ui"
-	"zora/internal/validation"
 )
 
-var in = bufio.NewReader(os.Stdin)
-
-func ask(p string) string {
-	fmt.Print(ui.Cyan + p + ui.Reset)
-	s, _ := in.ReadString('\n')
-	return strings.TrimSpace(s)
-}
-func number(p string, d, min, max int) int {
-	s := ask(fmt.Sprintf("%s [%d]: ", p, d))
-	n, e := strconv.Atoi(s)
-	if e != nil || !validation.Range(n, min, max) {
-		return d
-	}
-	return n
-}
 func Run() {
-	ui.Init()
-	ui.Banner()
+	if cliargs.Handle() {
+		return
+	}
+	console.Header()
+	in := input.New(os.Stdin, os.Stdout)
 	var m *model.Model
-	var tokens []int
-	var path string
-	for {
-		fmt.Println("\n  01  Import dataset     02  Train AI       03  Chat / generate\n  04  Save model         05  Load model    06  System info\n  07  Demo dataset       08  Model info    00  Exit")
-		switch ask("zora > ") {
-		case "1", "01":
-			p := paths.Clean(ask("Dataset path (TXT / CSV / JSON / JSONL): "))
-			t, e := data.Read(p)
+	var ids []int
+	preset := presets.All[0]
+	askPath := func() string { return paths.Clean(in.Ask("Dataset file or folder: ")) }
+	for !in.Done {
+		console.Menu()
+		choice := in.Ask("zora > ")
+		switch strings.TrimLeft(choice, "0") {
+		case "1":
+			p := askPath()
+			r, e := corpus.Read(p)
 			if e != nil {
 				ui.Error(e)
 				break
 			}
-			m, tokens = model.New(t, settings.Hidden)
-			path = p
-			fmt.Printf("Loaded %s | %d tokens | %d vocabulary\n", path, len(tokens), len(m.Vocab))
-		case "2", "02":
-			if m == nil || len(tokens) < 2 {
-				fmt.Println("Import a dataset first (or choose demo).")
+			for i, p := range presets.All {
+				fmt.Printf("  %d  %s (%d hidden units)\n", i+1, p.Name, p.Hidden)
+			}
+			preset = presets.All[in.Int("Preset", 1, 1, len(presets.All))-1]
+			m, ids = model.New(r.Text, preset.Hidden)
+			fmt.Println(r.Summary())
+			fmt.Printf("Tokens: %d | Unknown tokens: %.2f%%\n", len(ids), coverage.Unknown(ids))
+		case "2":
+			if m == nil || len(ids) < 2 {
+				fmt.Println("Import or attach a dataset first.")
 				break
 			}
-			epochs := number("Epochs", 5, 1, 1000)
-			steps := number("Max steps per epoch", 20000, 1, 1000000)
+			epochs := in.Int("Epochs", preset.Epochs, 1, 1000)
+			steps := in.Int("Max steps per epoch", preset.Steps, 1, 1000000)
+			if in.Done {
+				return
+			}
+			ctx, cancel := interrupt.Watch()
 			start := time.Now()
-			fmt.Print("\nTRAINING / CPU / neural next-token prediction\n\n")
-			m.Train(tokens, epochs, steps, settings.Rate, func(ep, step, total int, loss float64) {
-				fmt.Printf("%sTRAIN%s epoch %03d | %s %5d/%-5d | loss %.4f | ppl %.2f | %.0f tok/s | %s | ETA %s\n", ui.Green, ui.Reset, ep, ui.Bar(step, total), step, total, loss, metrics.PPL(loss), speed.Tokens((ep-1)*total+step, time.Since(start)), time.Since(start).Round(time.Millisecond), eta.Remaining((ep-1)*total+step, epochs*total, time.Since(start)).Round(time.Second))
-			})
-			fmt.Println("Training finished. Save your model with option 04.")
-		case "3", "03":
-			if m == nil {
-				fmt.Println("Load or train a model first.")
+			var log *runlog.Log
+			p, e := logpath.New()
+			if e == nil {
+				log, e = runlog.Open(p)
+			}
+			if e != nil {
+				ui.Error(e)
+			}
+			fmt.Println("Training started. Ctrl+C stops and retains current weights.")
+			m.TrainUntil(ids, epochs, steps, preset.Rate, func(ep, step, total int, loss float64) {
+				d := time.Since(start)
+				fmt.Println(status.Line(ep, epochs, step, total, loss, d))
+				if log != nil {
+					log.Add(ep, step, loss, telemetry.Rate((ep-1)*total+step, d), d)
+				}
+			}, func() bool { return ctx.Err() != nil })
+			stopped := ctx.Err() != nil
+			cancel()
+			if log != nil {
+				if e := log.Close(); e != nil {
+					ui.Error(e)
+				} else {
+					fmt.Println("CSV log:", p)
+				}
+			}
+			if stopped {
+				fmt.Println("Training interrupted; weights retained.")
+			} else {
+				fmt.Println("Training finished.")
+			}
+			fmt.Println("Select 04 to save checkpoint.")
+		case "3":
+			if m == nil || m.Steps == 0 {
+				fmt.Println("Train or load a trained model first.")
 				break
 			}
-			for {
-				p := ask("you (blank to exit) > ")
+			for !in.Done {
+				p := in.Ask("Prompt (blank to exit): ")
 				if p == "" {
 					break
 				}
-				fmt.Println("zora > " + m.Generate(p, 60, 0.85))
+				n := in.Int("Output tokens", 60, 1, 500)
+				fmt.Println(m.Generate(p, n, .85))
 			}
-		case "4", "04":
+		case "4":
 			if m == nil {
 				fmt.Println("No model.")
 				break
 			}
-			p := ask("Save path [model.zora]: ")
+			p := paths.Clean(in.Ask("Save path [model.zora]: "))
 			if p == "" {
 				p = "model.zora"
 			}
@@ -94,35 +125,65 @@ func Run() {
 			} else {
 				fmt.Println("Saved:", p)
 			}
-		case "5", "05":
-			p := strings.Trim(ask("Model path: "), "\"")
-			loaded, e := store.Load(p)
+		case "5":
+			p := paths.Clean(in.Ask("Checkpoint path: "))
+			n, e := store.Load(p)
 			if e != nil {
 				ui.Error(e)
 				break
 			}
-			m = loaded
-			tokens = nil
-			fmt.Println("Loaded model. Generation available. Importing a dataset starts a new model.")
-		case "6", "06":
-			fmt.Println(settings.System())
-		case "7", "07":
-			m, tokens = model.New(demo.Text, settings.Hidden)
-			fmt.Println("Demo loaded. Choose 02 to train.")
-		case "8", "08":
+			m = n
+			ids = nil
+			fmt.Println(reports.Model(m))
+			fmt.Println("Choose 09 to attach a dataset and continue training.")
+		case "6":
+			fmt.Println(diagnostics.Text())
+		case "7":
+			m, ids = model.New(demo.Text, presets.All[0].Hidden)
+			preset = presets.All[0]
+			fmt.Println("Demo ready. Choose 02.")
+		case "8":
+			if m != nil {
+				fmt.Println(reports.Model(m))
+			} else {
+				fmt.Println("No model.")
+			}
+		case "9":
+			if m == nil {
+				fmt.Println("Load or create a model first.")
+				break
+			}
+			r, e := corpus.Read(askPath())
+			if e != nil {
+				ui.Error(e)
+				break
+			}
+			ids = m.Encode(r.Text)
+			fmt.Printf("%s | Unknown tokens %.2f%% (fixed vocabulary)\n", r.Summary(), coverage.Unknown(ids))
+		case "10":
+			fmt.Println(strings.Join(languages.All(), ", "))
+		case "11":
 			if m == nil {
 				fmt.Println("No model.")
-			} else {
-				fmt.Printf("Vocabulary: %d | Hidden: %d | Parameters: %d | Trained steps: %d\n", len(m.Vocab), m.Hidden, parameters.Count(len(m.Vocab), m.Hidden), m.Steps)
+				break
 			}
-		case "0", "00", "exit":
-			return
-		case "":
-			if _, e := in.Peek(1); e != nil {
+			r, e := corpus.Read(askPath())
+			if e != nil {
+				ui.Error(e)
+				break
+			}
+			v, e := evaluation.Run(m, r.Text)
+			if e != nil {
+				ui.Error(e)
+				break
+			}
+			fmt.Printf("Evaluated %d tokens | loss %.4f | ppl %.2f | unknown %.2f%%\n", v.Tokens, v.Loss, v.PPL, v.Unknown)
+		case "", "exit":
+			if choice != "" || in.Done {
 				return
 			}
 		default:
-			fmt.Println("Choose a menu number.")
+			fmt.Println("Invalid selection.")
 		}
 	}
 }

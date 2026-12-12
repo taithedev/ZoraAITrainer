@@ -10,8 +10,8 @@ import (
 	"sort"
 	"strings"
 	"zora/internal/extensions"
+	"zora/internal/lex"
 	"zora/internal/limits"
-	"zora/internal/token"
 )
 
 func Read(path string) (string, error) {
@@ -51,8 +51,11 @@ func Read(path string) (string, error) {
 		if e = s.Err(); e != nil {
 			return "", e
 		}
-	case ".csv":
+	case ".csv", ".tsv":
 		r := csv.NewReader(strings.NewReader(string(b)))
+		if extensions.Of(path) == ".tsv" {
+			r.Comma = '\t'
+		}
 		r.FieldsPerRecord = -1
 		rows, e := r.ReadAll()
 		if e != nil {
@@ -65,7 +68,7 @@ func Read(path string) (string, error) {
 		out = append(out, string(b))
 	}
 	t := strings.Join(out, "\n")
-	if len(token.Split(t)) < 2 {
+	if len(lex.Split(t)) < 2 {
 		return "", errors.New("dataset needs at least two tokens")
 	}
 	return t, nil

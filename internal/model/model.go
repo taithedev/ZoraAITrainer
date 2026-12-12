@@ -4,27 +4,30 @@ import (
 	"strings"
 	"zora/internal/activation"
 	"zora/internal/context"
+	"zora/internal/lex"
 	"zora/internal/limits"
 	"zora/internal/loss"
 	"zora/internal/sample"
 	"zora/internal/seed"
 	"zora/internal/softmax"
 	"zora/internal/token"
+	"zora/internal/validation"
 	"zora/internal/vocab"
 )
 
 type Model struct {
-	Vocab   []string
-	Hidden  int
-	E, W, B []float64
-	Steps   int
+	Vocab     []string
+	Hidden    int
+	E, W, B   []float64
+	Steps     int
+	Tokenizer int
 }
 
 func New(text string, h int) (*Model, []int) {
-	words := token.Split(text)
+	words := lex.Split(text)
 	v := vocab.Build(words, limits.MaxVocabulary)
 	ids := vocab.Encode(words, v)
-	m := &Model{Vocab: v, Hidden: h, E: make([]float64, len(v)*h), W: make([]float64, h*len(v)), B: make([]float64, len(v))}
+	m := &Model{Tokenizer: 1, Vocab: v, Hidden: h, E: make([]float64, len(v)*h), W: make([]float64, h*len(v)), B: make([]float64, len(v))}
 	r := seed.New(42)
 	for i := range m.E {
 		m.E[i] = r.NormFloat64() * 0.1
@@ -52,6 +55,9 @@ func (m *Model) forward(ctx []int, h, p []float64) {
 	softmax.Apply(p)
 }
 func (m *Model) Train(ids []int, epochs, limit int, lr float64, log func(int, int, int, float64)) {
+	m.TrainUntil(ids, epochs, limit, lr, log, func() bool { return false })
+}
+func (m *Model) TrainUntil(ids []int, epochs, limit int, lr float64, log func(int, int, int, float64), stop func() bool) {
 	n := len(m.Vocab)
 	h := make([]float64, m.Hidden)
 	p := make([]float64, n)
@@ -71,6 +77,9 @@ func (m *Model) Train(ids []int, epochs, limit int, lr float64, log func(int, in
 	for ep := 1; ep <= epochs; ep++ {
 		running := 0.
 		for s := 1; s <= total; s++ {
+			if stop() {
+				return
+			}
 			i := 1 + r.Intn(len(ids)-1)
 			a := context.Start(i, 4)
 			ctx := ids[a:i]
@@ -103,7 +112,7 @@ func (m *Model) Train(ids []int, epochs, limit int, lr float64, log func(int, in
 	}
 }
 func (m *Model) Generate(prompt string, count int, temp float64) string {
-	ids := vocab.Encode(token.Split(prompt), m.Vocab)
+	ids := m.Encode(prompt)
 	if len(ids) == 0 {
 		ids = []int{0}
 	}
@@ -119,9 +128,32 @@ func (m *Model) Generate(prompt string, count int, temp float64) string {
 			out = append(out, m.Vocab[id])
 		}
 	}
+	if m.Tokenizer == 1 {
+		return lex.Join(out)
+	}
 	return strings.Join(out, " ")
 }
 func (m *Model) Valid() bool {
 	n := len(m.Vocab)
-	return n >= 2 && n <= 256 && m.Hidden >= 1 && m.Hidden <= 256 && len(m.E) == n*m.Hidden && len(m.W) == n*m.Hidden && len(m.B) == n
+	return n >= 2 && n <= 256 && m.Hidden >= 1 && m.Hidden <= 256 && len(m.E) == n*m.Hidden && len(m.W) == n*m.Hidden && len(m.B) == n && (m.Tokenizer == 0 || m.Tokenizer == 1) && validation.Finite(m.E) && validation.Finite(m.W) && validation.Finite(m.B)
+}
+
+func (m *Model) Encode(text string) []int {
+	if m.Tokenizer == 0 {
+		return vocab.Encode(token.Split(text), m.Vocab)
+	}
+	return vocab.Encode(lex.Split(text), m.Vocab)
+}
+func (m *Model) Evaluate(ids []int) float64 {
+	if len(ids) < 2 {
+		return 0
+	}
+	h := make([]float64, m.Hidden)
+	p := make([]float64, len(m.Vocab))
+	sum := 0.
+	for i := 1; i < len(ids); i++ {
+		m.forward(ids[context.Start(i, 4):i], h, p)
+		sum += loss.CrossEntropy(p[ids[i]])
+	}
+	return sum / float64(len(ids)-1)
 }

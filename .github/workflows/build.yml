@@ -1,16 +1,54 @@
-name: Windows build
-on: [push, workflow_dispatch]
+name: Build and release
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
 jobs:
   build:
-    runs-on: windows-latest
+    strategy:
+      matrix:
+        include:
+          - {os: windows, arch: amd64, suffix: .exe}
+          - {os: windows, arch: arm64, suffix: .exe}
+          - {os: linux, arch: amd64, suffix: ''}
+          - {os: linux, arch: arm64, suffix: ''}
+          - {os: darwin, arch: amd64, suffix: ''}
+          - {os: darwin, arch: arm64, suffix: ''}
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
           go-version: '1.23.x'
       - run: go test ./...
-      - run: go build -trimpath -ldflags "-s -w" -o ZoraAITrainer.exe ./cmd/zora
+      - run: |
+          mkdir -p dist
+          GOOS=${{ matrix.os }} GOARCH=${{ matrix.arch }} CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X zora/internal/edition.Version=3.0.${GITHUB_RUN_NUMBER}" -o dist/ZoraAITrainer-${{ matrix.os }}-${{ matrix.arch }}${{ matrix.suffix }} ./cmd/zora
       - uses: actions/upload-artifact@v4
         with:
-          name: ZoraAITrainer-windows-x64
-          path: ZoraAITrainer.exe
+          name: ${{ matrix.os }}-${{ matrix.arch }}
+          path: dist/*
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="v3.0.${GITHUB_RUN_NUMBER}"
+          (cd dist && sha256sum ZoraAITrainer-* > SHA256SUMS.txt)
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" dist/* --clobber
+          else
+            gh release create "$tag" dist/* --target "$GITHUB_SHA" --title "ZoraAITrainer $tag" --generate-notes
+          fi
