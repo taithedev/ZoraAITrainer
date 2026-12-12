@@ -1,5 +1,5 @@
 package edition
 
-var Version = "4.0.0"
+var Version = "4.3.0"
 
 const Name = "ZoraAITrainer"

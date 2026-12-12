@@ -1,4 +1,4 @@
-# ZoraAITrainer 4.2 — Zuzify
+# ZoraAITrainer 4.3 — Zuzify
 
 Offline console training for Windows, Linux and macOS. MIT licensed. No account, credits, subscription or service-imposed training quota. Hardware, available disk space and time determine what can be trained.
 
@@ -45,3 +45,16 @@ Menus 01–11 retain the v3 lightweight offline CPU trainer with its 32 MiB data
 ## Build & releases
 
 Go 1.23+: `go test ./...` then `go build -o ZoraAITrainer ./cmd/zora`. The release workflow runs on each main-branch push and publishes six cross-platform binaries with checksums after successful tests. Binaries are unsigned.
+
+
+## Model Studio 4.3
+
+The terminal startup shows a robot with three independently color-cycling orbit circles on ANSI-capable interactive terminals. Redirected output and no-color terminals skip the animation. Option 19 inspects a project, its checkpoints and the latest recorded metrics. Options 15 and 16 accept a duration in minutes or a step limit; time limits are checked between optimizer updates and may be exceeded by evaluation or saving.
+
+```sh
+zora llm project-resume ./my-ai --minutes 60
+zora llm project-inspect ./my-ai
+zora llm project-generate ./my-ai --prompt "Hello" --best --temperature 0
+```
+
+Validation uses deterministic sampled batches from a separate held-out byte range when the corpus is sufficiently large. The best validation checkpoint is saved alongside the latest model. Existing checkpoint formats remain readable. New training logs report gradient norm, true loss-derived perplexity and peak allocated CUDA memory. A lower validation loss does not establish instruction-following ability.

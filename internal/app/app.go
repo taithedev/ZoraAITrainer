@@ -60,7 +60,9 @@ func Run() {
 				preset := []string{"quick", "balanced", "large"}[in.Int("Model size", 2, 1, 3)-1]
 				args = []string{"project-new", folder, source, "--preset", preset}
 			}
-			steps := in.Ask("Training steps [1000]: ")
+			minutes := in.Ask("Training duration in minutes [0 = step-based]: ")
+			if minutes != "" { args = append(args, "--minutes", minutes) }
+			steps := in.Ask("Step limit [1000 if no duration; otherwise time only]: ")
 			if steps != "" { args = append(args, "--steps", steps) }
 			device := in.Ask("Device [auto] (cuda / cpu / mps): ")
 			if device != "" { args = append(args, "--device", device) }
@@ -72,7 +74,16 @@ func Run() {
 			folder := paths.Clean(in.Ask("AI project folder: "))
 			if folder == "" || in.Done { break }
 			prompt := in.Ask("Prompt: ")
-			if e := llm.Run("project-generate", folder, "--prompt", prompt); e != nil { ui.Error(e) }
+			args := []string{"project-generate", folder, "--prompt", prompt}
+			tokens := in.Ask("Output bytes [100]: ")
+			if tokens != "" { args = append(args, "--tokens", tokens) }
+			temp := in.Ask("Temperature [0.8; 0 = greedy]: ")
+			if temp != "" { args = append(args, "--temperature", temp) }
+			if strings.EqualFold(in.Ask("Use best checkpoint? [y/N]: "), "y") { args = append(args, "--best") }
+			if !in.Done { if e := llm.Run(args...); e != nil { ui.Error(e) } }
+		case "19":
+			folder := paths.Clean(in.Ask("AI project folder: "))
+			if folder != "" && !in.Done { if e := llm.Run("project-inspect", folder); e != nil { ui.Error(e) } }
 		case "18":
 			if e := llm.Run("doctor"); e != nil { ui.Error(e) }
 		case "1":

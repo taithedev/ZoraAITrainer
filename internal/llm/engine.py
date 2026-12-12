@@ -8,6 +8,7 @@ import math
 import csv
 import json
 import gc
+import sys
 import torch
 from torch import nn
 from torch.nn import functional as F
@@ -91,10 +92,10 @@ def prepare(source, output):
         tmp.unlink(missing_ok=True)
     print(f'Prepared {count} files | {output.stat().st_size:,} bytes | {output}',flush=True)
 
-def save(path, model, opt, config, step):
+def save(path, model, opt, config, step, metadata=None):
     p=Path(path); p.parent.mkdir(parents=True,exist_ok=True)
     tmp=p.with_suffix(p.suffix+'.partial')
-    torch.save(dict(config=config,model=model.state_dict(),optimizer=opt.state_dict(),step=step),tmp)
+    torch.save(dict(config=config,model=model.state_dict(),optimizer=opt.state_dict(),step=step,metadata=metadata or {}),tmp)
     os.replace(tmp,p)
 
 def load(path, device):
@@ -119,7 +120,25 @@ def doctor(a):
     elif d.type=='cpu':
         print('CPU mode. CUDA or Metal PyTorch is required for GPU training.',flush=True)
 
+def perplexity(loss):
+    return math.exp(loss) if loss < math.log(sys.float_info.max) else float('inf')
+
+def token_loss(model,x,y):
+    logits=model(x)
+    if logits.shape != (*y.shape,256):
+        raise ValueError('Logits and target dimensions do not match')
+    return F.cross_entropy(logits.reshape(-1,256),y.reshape(-1),reduction='mean')
+
+def best_path(path):
+    p=Path(path)
+    return p.with_name(p.stem+'.best'+p.suffix)
+
 def train(a):
+    if not math.isfinite(a.minutes) or a.minutes<0 or a.eval_batches<1 or a.seed<0:
+        raise ValueError('Invalid duration, evaluation batches or seed')
+    if a.steps is None: a.steps=sys.maxsize if a.minutes else 1000
+    random.seed(a.seed)
+    torch.manual_seed(a.seed)
     if min(a.steps,a.accumulate,a.save_every,a.log_every) < 1 or min(a.batch,a.threads)<0 or not math.isfinite(a.lr) or a.lr <= 0:
         raise ValueError('Invalid training settings')
     d=device_for(a.device)
@@ -131,11 +150,17 @@ def train(a):
     model=Transformer(**config).to(d)
     opt=torch.optim.AdamW(model.parameters(),lr=a.lr, fused=(d.type=='cuda'))
     step=0
+    stat=Path(a.data).stat()
+    signature=dict(path=str(Path(a.data).resolve()),size=stat.st_size,mtime=stat.st_mtime_ns)
+    metadata=dict(dataset=signature,best_validation=None)
     if state:
         model.load_state_dict(state['model']); opt.load_state_dict(state['optimizer']); step=state['step']
         for group in opt.param_groups:
             group['lr']=a.lr
             group['fused']=(d.type=='cuda')
+        previous=state.get('metadata',{})
+        if previous.get('dataset')==signature and best_path(a.output).is_file():
+            metadata['best_validation']=previous.get('best_validation')
         del state
     context=config['context']; start_step=step
     bf16=d.type=='cuda' and torch.cuda.is_bf16_supported()
@@ -157,10 +182,10 @@ def train(a):
         if a.validate:
             print(f'DATA | train {size-valid_size:,} bytes | held-out {valid_size:,} bytes',flush=True)
         with mmap.mmap(f.fileno(),0,access=mmap.ACCESS_READ) as data:
-            def batch(n, validation=False):
+            def batch(n, validation=False, rng=None):
                 lo=size-valid_size if validation else 0
                 hi=size if validation else size-valid_size
-                starts=[random.randrange(lo,hi-context) for _ in range(n)]
+                starts=[(rng or random).randrange(lo,hi-context) for _ in range(n)]
                 raw=bytearray(b''.join(data[s:s+context+1] for s in starts))
                 v=torch.frombuffer(raw,dtype=torch.uint8).reshape(n,context+1).long()
                 if d.type=='cuda': v=v.pin_memory().to(d,non_blocking=True)
@@ -171,7 +196,7 @@ def train(a):
                     try:
                         x,y=batch(batch_size)
                         with torch.autocast(device_type='cuda',dtype=torch.bfloat16,enabled=bf16):
-                            probe=F.cross_entropy(model(x).reshape(-1,256),y.reshape(-1))
+                            probe=token_loss(model,x,y)
                         probe.backward()
                         opt.zero_grad(set_to_none=True)
                         del x,y,probe
@@ -188,6 +213,23 @@ def train(a):
                     print(f'❀ TUNE | retrying microbatch {batch_size}',flush=True)
                 print(f'✿ TUNE | calibrated batch {batch_size}',flush=True)
             model.train(); started=time.monotonic(); last=started; last_step=step; frame=0
+            limit=a.minutes*60
+            if a.validate and not valid_size:
+                print('VALIDATION | dataset too small for separate holdout',flush=True)
+            def validation_loss():
+                rng=random.Random(193)
+                model.eval()
+                try:
+                    with torch.inference_mode():
+                        vals=[]
+                        for _ in range(a.eval_batches):
+                            vx,vy=batch(min(batch_size,8),True,rng)
+                            vals.append(token_loss(model,vx,vy).item())
+                        result=sum(vals)/len(vals)
+                        if not math.isfinite(result): raise FloatingPointError('Non-finite validation loss')
+                        return result
+                finally:
+                    model.train()
             log_file=None
             if a.metrics:
                 p=Path(a.metrics); p.parent.mkdir(parents=True,exist_ok=True)
@@ -202,40 +244,49 @@ def train(a):
                     for _ in range(a.accumulate):
                         x,y=batch(batch_size)
                         with torch.autocast(device_type='cuda',dtype=torch.bfloat16,enabled=bf16):
-                            loss=F.cross_entropy(model(x).reshape(-1,256),y.reshape(-1))
+                            loss=token_loss(model,x,y)
                         (loss/a.accumulate).backward()
                         losses.append(loss.detach())
-                    torch.nn.utils.clip_grad_norm_(model.parameters(),1.0,error_if_nonfinite=True)
+                    loss_value=torch.stack(losses).mean().item()
+                    if not math.isfinite(loss_value):
+                        raise FloatingPointError('Non-finite loss; optimizer update cancelled')
+                    grad=torch.nn.utils.clip_grad_norm_(model.parameters(),1.0,error_if_nonfinite=True)
                     opt.step(); step+=1
-                    if step % a.log_every == 0 or step == start_step+1 or step==start_step+a.steps:
-                        loss_sum=torch.stack(losses).mean().item()
-                        now=time.monotonic()
+                    now=time.monotonic(); elapsed=now-started; done=step-start_step
+                    final=done==a.steps or (limit>0 and elapsed>=limit)
+                    validate_now=bool(valid_size and (done==1 or step%a.save_every==0 or final))
+                    validation=validation_loss() if validate_now else ''
+                    if validation!='':
+                        best=metadata['best_validation']
+                        if best is None or validation<best:
+                            metadata['best_validation']=validation
+                            save(best_path(a.output),model,opt,config,step,metadata)
+                            print(f'❁ BEST | validation {validation:.4f} | step {step:,}',flush=True)
+                    if step%a.log_every==0 or done==1 or final or validate_now:
                         rate=(step-last_step)*batch_size*context*a.accumulate/max(now-last,1e-9)
-                        done=step-start_step
-                        eta=(now-started)*(a.steps-done)/done
+                        step_eta=elapsed*(a.steps-done)/done
+                        eta=min(step_eta,max(0,limit-elapsed)) if limit else step_eta
+                        fraction=min(1,max(done/a.steps,elapsed/limit if limit else 0))
                         vram=torch.cuda.memory_allocated(d)/2**30 if d.type=='cuda' else 0
-                        mem=f' | VRAM {vram:.2f} GiB' if d.type=='cuda' else ''
-                        validation=''
-                        if valid_size and (step % a.save_every==0 or done==a.steps):
-                            model.eval()
-                            with torch.no_grad():
-                                vx,vy=batch(min(batch_size,8),True)
-                                validation=F.cross_entropy(model(vx).reshape(-1,256),vy.reshape(-1)).item()
-                            model.train()
+                        peak=torch.cuda.max_memory_allocated(d)/2**30 if d.type=='cuda' else 0
+                        mem=f' | VRAM {vram:.2f} GiB (peak {peak:.2f})' if d.type=='cuda' else ''
                         val=f' | val {validation:.4f}' if validation!='' else ''
-                        print(f'{FLOWER[frame%4]} TRAIN {step:,} | {done:,}/{a.steps:,} {done/a.steps:6.1%} | loss {loss_sum:.4f} | ppl {math.exp(min(loss_sum,80)):.2f} | {rate:,.0f} byte-tok/s | ETA {eta:.1f}s{mem}{val}',flush=True)
+                        bar='█'*int(fraction*16)+'░'*(16-int(fraction*16))
+                        target=f'{elapsed:.0f}/{limit:.0f}s' if limit else f'{done:,}/{a.steps:,}'
+                        print(f'{FLOWER[frame%4]} TRAIN {step:,} | {bar} {fraction:6.1%} {target} | loss {loss_value:.4f} | ppl {perplexity(loss_value):.2f} | grad {grad.item():.3f} | {rate:,.0f} byte-tok/s | ETA {eta:.1f}s{mem}{val}',flush=True)
                         if log_file:
-                            writer.writerow([step,loss_sum,math.exp(min(loss_sum,80)),rate,now-started,vram,validation])
+                            writer.writerow([step,loss_value,perplexity(loss_value),rate,elapsed,vram,validation])
                             log_file.flush()
                         last,last_step=now,step; frame+=1
-                    if step % a.save_every == 0:
-                        save(a.output,model,opt,config,step)
+                    if step%a.save_every==0 or final:
+                        save(a.output,model,opt,config,step,metadata)
                         print(f'❁ SAVE | step {step:,}',flush=True)
+                    if final or (limit and time.monotonic()-started>=limit): break
             except KeyboardInterrupt:
                 print('Interrupted; saving last completed step.',flush=True)
             finally:
                 if log_file: log_file.close()
-            save(a.output,model,opt,config,step)
+            save(a.output,model,opt,config,step,metadata)
     print(f'Checkpoint: {a.output} | step {step}',flush=True)
 
 PRESETS={
@@ -269,8 +320,21 @@ def project(a):
     else:
         info=json.loads(manifest.read_text(encoding='utf-8'))
         if info.get('format')!=1: raise ValueError('Unsupported project format')
+    if a.cmd=='project-inspect':
+        print('✿ ZORA / MODEL STUDIO')
+        print(f'PROJECT    {root}')
+        print(f'PRESET     {info["preset"]}')
+        print('MODEL      '+json.dumps(info['architecture'],sort_keys=True))
+        for label,path in [('DATASET',dataset),('LATEST',model),('BEST',best_path(model)),('METRICS',metrics)]:
+            print(f'{label:10} {path.stat().st_size:,} bytes | {path.name}' if path.is_file() else f'{label:10} not created')
+        if metrics.is_file():
+            last=None
+            with metrics.open(encoding='utf-8',newline='') as stream:
+                for row in csv.DictReader(stream): last=row
+            if last: print('LATEST METRICS | '+' | '.join(f'{k}: {v}' for k,v in last.items() if v))
+        return
     if a.cmd=='project-generate':
-        a.model=str(model)
+        a.model=str(best_path(model) if a.best else model)
         return generate(a)
     for k,v in info['architecture'].items(): setattr(a,k,v)
     a.data=str(dataset); a.output=str(model); a.resume=str(model) if model.exists() else None
@@ -280,31 +344,52 @@ def project(a):
 
 @torch.inference_mode()
 def generate(a):
-    if a.tokens < 1 or not math.isfinite(a.temperature) or a.temperature <= 0: raise ValueError('Invalid generation settings')
+    if a.tokens < 1 or not math.isfinite(a.temperature) or a.temperature < 0 or not 0<=a.top_k<=256 or a.seed<0: raise ValueError('Invalid generation settings')
+    torch.manual_seed(a.seed)
     d=device_for(a.device); state=load(a.model,d); m=Transformer(**state['config']).to(d); m.load_state_dict(state['model']); m.eval()
     ids=list(a.prompt.encode('utf-8')) or [10]; start=len(ids)
     for _ in range(a.tokens):
-        x=torch.tensor([ids[-m.context:]],device=d); p=F.softmax(m(x)[0,-1]/a.temperature,dim=-1); ids.append(torch.multinomial(p,1).item())
+        x=torch.tensor([ids[-m.context:]],device=d)
+        logits=m(x)[0,-1]
+        if a.temperature==0:
+            ids.append(logits.argmax().item())
+        else:
+            logits=logits/a.temperature
+            if a.top_k:
+                values,indices=torch.topk(logits,a.top_k)
+                ids.append(indices[torch.multinomial(F.softmax(values,dim=-1),1)].item())
+            else:
+                ids.append(torch.multinomial(F.softmax(logits,dim=-1),1).item())
     print(bytes(ids[start:]).decode('utf-8',errors='replace'))
+
+def training_options(s):
+    s.add_argument('--minutes',type=float,default=0)
+    s.add_argument('--eval-batches',type=int,default=4)
+    s.add_argument('--seed',type=int,default=42)
+
+def generation_options(s):
+    s.add_argument('--top-k',type=int,default=0)
+    s.add_argument('--seed',type=int,default=42)
 
 def main():
     p=argparse.ArgumentParser(prog='zora llm'); sub=p.add_subparsers(dest='cmd',required=True)
     s=sub.add_parser('prepare'); s.add_argument('source'); s.add_argument('output'); s.set_defaults(run=lambda a:prepare(a.source,a.output))
     s=sub.add_parser('train'); s.add_argument('--data',required=True); s.add_argument('--output',required=True); s.add_argument('--resume'); s.add_argument('--device',default='auto'); s.add_argument('--lr',type=float,default=0.0003)
-    for name,default in [('context',128),('width',128),('heads',4),('layers',4),('batch',4),('steps',1000),('accumulate',1),('save-every',100),('log-every',1)]: s.add_argument('--'+name,type=int,default=default)
+    for name,default in [('context',128),('width',128),('heads',4),('layers',4),('batch',4),('steps',None),('accumulate',1),('save-every',100),('log-every',1)]: s.add_argument('--'+name,type=int,default=default)
     s.add_argument('--threads',type=int,default=0); s.add_argument('--metrics'); s.add_argument('--validate',action='store_true')
-    s.set_defaults(run=train)
-    s=sub.add_parser('generate'); s.add_argument('--model',required=True); s.add_argument('--prompt',default=''); s.add_argument('--tokens',type=int,default=100); s.add_argument('--temperature',type=float,default=0.8); s.add_argument('--device',default='auto'); s.set_defaults(run=generate)
+    training_options(s); s.set_defaults(run=train)
+    s=sub.add_parser('generate'); s.add_argument('--model',required=True); s.add_argument('--prompt',default=''); s.add_argument('--tokens',type=int,default=100); s.add_argument('--temperature',type=float,default=0.8); s.add_argument('--device',default='auto'); generation_options(s); s.set_defaults(run=generate)
     s=sub.add_parser('doctor'); s.add_argument('--device',default='auto'); s.add_argument('--threads',type=int,default=0); s.set_defaults(run=doctor)
     for name in ('project-new','project-resume'):
         s=sub.add_parser(name); s.add_argument('folder')
         if name=='project-new':
             s.add_argument('source'); s.add_argument('--preset',choices=PRESETS,default='balanced')
-        s.add_argument('--device',default='auto'); s.add_argument('--steps',type=int,default=1000)
+        s.add_argument('--device',default='auto'); s.add_argument('--steps',type=int,default=None)
         s.add_argument('--batch',type=int,default=0); s.add_argument('--threads',type=int,default=0)
         s.add_argument('--accumulate',type=int,default=1); s.add_argument('--lr',type=float,default=0.0003)
-        s.add_argument('--save-every',type=int,default=100); s.add_argument('--log-every',type=int,default=1); s.set_defaults(run=project)
-    s=sub.add_parser('project-generate'); s.add_argument('folder'); s.add_argument('--prompt',default=''); s.add_argument('--tokens',type=int,default=100); s.add_argument('--temperature',type=float,default=0.8); s.add_argument('--device',default='auto'); s.set_defaults(run=project)
+        s.add_argument('--save-every',type=int,default=100); s.add_argument('--log-every',type=int,default=1); training_options(s); s.set_defaults(run=project)
+    s=sub.add_parser('project-generate'); s.add_argument('folder'); s.add_argument('--prompt',default=''); s.add_argument('--tokens',type=int,default=100); s.add_argument('--temperature',type=float,default=0.8); s.add_argument('--device',default='auto'); s.add_argument('--best',action='store_true'); generation_options(s); s.set_defaults(run=project)
+    s=sub.add_parser('project-inspect'); s.add_argument('folder'); s.set_defaults(run=project)
     a=p.parse_args(); a.run(a)
 
 if __name__=='__main__': main()

@@ -29,4 +29,10 @@ with tempfile.TemporaryDirectory() as d:
     assert (project/'project.json').is_file() and (project/'metrics.csv').is_file()
     run('project-generate',project,'--prompt','Zora','--tokens',4,'--device','cpu')
     run('doctor','--device','cpu','--threads',2)
+    assert 'MODEL STUDIO' in run('project-inspect',project)
+    assert (project/'model.best.pt').is_file()
+    run('project-generate',project,'--prompt','Zora','--tokens',4,'--temperature',0,'--best','--device','cpu')
+    timed=root/'timed.pt'
+    run('train','--data',data,'--output',timed,'--context',16,'--width',16,'--heads',2,'--layers',1,'--batch',2,'--minutes',0.0001,'--device','cpu','--threads',2)
+    assert torch.load(timed,map_location='cpu',weights_only=True)['step'] >= 1
     print('Transformer and guided project prepare, train, flower logging, resume, metrics, diagnostics and inference passed.')
