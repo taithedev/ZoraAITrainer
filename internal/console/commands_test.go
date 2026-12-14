@@ -3,7 +3,7 @@ package console
 import "testing"
 
 func TestResolve(t *testing.T) {
-	for input,want:=range map[string]string{"01":"create","1":"create","02":"train","03":"load","04":"use","05":"clear","06":"12","07":"resume","08":"18","09":"inspect","10":"exit","00":"exit","/train":"train","LOAD MODEL":"load","legacy train":"2","supported formats":"10","help":"advanced"} {
+	for input,want:=range map[string]string{"01":"create","1":"create","new":"create","12":"autotrain","auto":"autotrain","auto train":"autotrain","02":"train","03":"load","04":"use","05":"clear","06":"12","07":"resume","08":"18","09":"inspect","10":"exit","00":"exit","/train":"train","LOAD MODEL":"load","legacy train":"2","supported formats":"10","help":"advanced"} {
 		got,ok:=Resolve(input)
 		if !ok||got!=want { t.Fatalf("%q: %q, %v; want %q",input,got,ok,want) }
 	}

@@ -85,7 +85,7 @@ func Run() {
 		}
 		pause=true
 		switch id {
-		case "autotrain":
+		case "autotrain", "create":
 			folder := paths.Clean(in.Ask("Model folder: "))
 			if folder == "" || in.Done { break }
 			source := askPath()
@@ -93,19 +93,7 @@ func Run() {
 			if e := llm.Run("autotrain", folder, source); e != nil { ui.Error(e) } else {
 				activeProject, activeCheckpoint = folder, ""
 				m = nil; ids = nil
-				fmt.Println("AutoTrain complete. Choose Use Model to generate text.")
-			}
-		case "create":
-			folder:=paths.Clean(in.Ask("New model project folder: "))
-			if folder==""||in.Done { break }
-			source:=askPath()
-			if source==""||in.Done { break }
-			fmt.Println("1 Quick test  |  2 Balanced  |  3 Large (more VRAM)")
-			size:=[]string{"quick","balanced","large"}[in.Int("Model size",2,1,3)-1]
-			if in.Done { break }
-			if e:=llm.Run("project-new",folder,source,"--preset",size,"--create-only");e!=nil { ui.Error(e) } else {
-				activeProject,activeCheckpoint=folder,"";m=nil;ids=nil
-				fmt.Println("Model selected. Choose Train Model to begin.")
+				fmt.Println("AutoTrain finished. Model selected. Choose Use Model to generate text or Train Model to continue.")
 			}
 		case "load":
 			path:=paths.Clean(in.Ask("Project folder or .pt / .zora checkpoint: "))
@@ -144,7 +132,6 @@ func Run() {
 				if !in.Done { if e:=llm.Run(args...);e!=nil { ui.Error(e) } else { activeCheckpoint=out } }
 				break
 			}
-			args=addTraining(args)
 			if !in.Done { if e:=llm.Run(args...);e!=nil { ui.Error(e) } }
 		case "use":
 			if activeProject==""&&activeCheckpoint==""&&m==nil { fmt.Println("Create, train or load a model first.");break }
