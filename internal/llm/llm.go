@@ -80,6 +80,13 @@ func Run(args ...string) error {
 	p, err := resolve()
 	close(stop)
 	<-done
+	if err != nil && len(args) > 0 && args[0] == "autotrain" && os.Getenv("ZORA_PYTHON") == "" {
+		fmt.Fprintln(os.Stderr, "ZORA | No compatible PyTorch runtime. Installing a private CPU runtime (internet and Python required).")
+		if setupErr := setup(); setupErr != nil {
+			return fmt.Errorf("automatic runtime setup failed: %w", setupErr)
+		}
+		p, err = resolve()
+	}
 	if err != nil {
 		return err
 	}
