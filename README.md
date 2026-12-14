@@ -1,4 +1,4 @@
-# ZoraAITrainer 4.5 — Zuzify
+# ZoraAITrainer — Zuzify
 
 Offline console training for Windows, Linux and macOS. MIT licensed. No account, credits, subscription or service-imposed training quota. Hardware, available disk space and time determine what can be trained.
 
@@ -8,9 +8,18 @@ Offline console training for Windows, Linux and macOS. MIT licensed. No account,
 
 Choose x64 for normal Intel/AMD PCs, arm64 for ARM devices. On macOS, choose x64 for Intel Macs or arm64 for Apple Silicon. Windows has standalone EXE and ZIP downloads; macOS/Linux have tar.gz packages and standalone executables. Extract packages before running. Releases include SHA-256 checksums. On Windows the trainer detects the Python launcher (including Python 3.12) automatically.
 
-## Guided projects (recommended)
+## Start training in two steps
 
-Open Zora and choose Create Model (01) or AutoTrain (12). Enter only a model folder and dataset file or folder. Zora prepares the data, chooses the model size and device, trains and selects the project automatically. Train Model (02) continues the selected project with defaults; Load Model (03) selects an existing project or checkpoint, Use Model (04) generates text, Clear Model (05) unloads without deleting files, and Model Studio (09) inspects the selection. Manual settings remain available via CLI and advanced checkpoint training. Equivalent commands:
+On Windows, open **Launch-Zora.cmd** from the extracted ZIP, or open the EXE and choose **01 Start Training**. In the Windows picker:
+
+1. **Model folder:** choose or create a folder where Zora should save your model.
+2. **Dataset:** choose a training file (for example a text file) or a folder with training files. Extract ZIPs first.
+
+Click **Start training**. Zora picks a model size and device, prepares the data, trains and saves its latest checkpoint. Keep the console window open. First-time setup needs Python 3.10+, internet access, and disk space if a compatible PyTorch runtime is not installed. It doesn't need a login or an API key.
+
+To continue later, pick the same model folder and leave **Dataset** blank. Zora reuses the saved copy even if you moved the original. To use different data without overwriting the previous run, choose a new model folder. On Linux/macOS or when the Windows picker is unavailable, paste the same two paths at the console prompts. Use `zora quickstart --console` to choose the console explicitly.
+
+Zora is training a small language model from scratch, not tuning ChatGPT or downloading a pretrained model. Train Model (02) continues the selected project with defaults; Load Model (03) selects an existing project or checkpoint, Use Model (04) generates text, Clear Model (05) unloads without deleting files, and Model Studio (09) inspects the selection. Manual settings remain available via CLI and advanced checkpoint training. Equivalent commands:
 
 ```sh
 zora llm project-new ./my-ai ./data --preset balanced --steps 1000
@@ -79,4 +88,4 @@ Windows releases are currently unsigned. See [the release signing policy and app
 
 ## AutoTrain (4.6)
 
-Choose **12 AutoTrain** in Model Studio, enter a model folder and a dataset file or folder, and training starts without other questions. CLI: `ZoraAITrainer.exe autotrain "C:\\Models\\MyAI" "C:\\Datasets\\coding.txt"` (or `zora llm autotrain <folder> <dataset>`). If no compatible PyTorch runtime is detected, AutoTrain attempts to install a private CPU PyTorch and NumPy environment automatically. This requires existing 64-bit Python 3.10+, internet access and disk space; existing compatible runtimes and explicit ZORA_PYTHON overrides are preserved. AutoTrain selects a conservative architecture based on dataset size and detected accelerator, automatically calibrates CUDA batches, trains for up to 1,000 optimizer steps by default, validates on held-out bytes when possible, saves best/latest checkpoints and stops early after five validation evaluations without improvement. Ctrl+C requests checkpoint saving. Use `--steps` or `--minutes` for a different budget. Reusing the same project and source path resumes the prepared snapshot; source edits are not imported automatically. Choose a new project for a different dataset. A dataset directory must not contain the project directory. A small dataset trains a small byte-level language model, not a general-purpose coding assistant; real capability requires enough high-quality data, compute and evaluation. AutoTrain does not download pretrained weights.
+Choose **12 AutoTrain** in Model Studio, enter a model folder and a dataset file or folder, and training starts without other questions. CLI: `ZoraAITrainer.exe autotrain "C:\\Models\\MyAI" "C:\\Datasets\\coding.txt"` (or `zora llm autotrain <folder> <dataset>`). If no compatible PyTorch runtime is detected, AutoTrain attempts to install a private CPU PyTorch and NumPy environment automatically. This requires existing 64-bit Python 3.10+, internet access and disk space; existing compatible runtimes and explicit ZORA_PYTHON overrides are preserved. AutoTrain selects a conservative architecture based on dataset size and detected accelerator, automatically calibrates CUDA batches, trains for up to 1,000 optimizer steps by default, validates on held-out bytes when possible, saves best/latest checkpoints and stops early after five validation evaluations without improvement. Use `--steps` or `--minutes` for a different budget. Reusing the same project resumes the prepared snapshot if the dataset is blank or the same source path; source edits are not imported automatically. Only one training process may write to a project at a time. Choose a new project for a different dataset. A dataset directory must not contain the project directory. A small dataset trains a small byte-level language model, not a general-purpose coding assistant; real capability requires enough high-quality data, compute and evaluation. AutoTrain does not download pretrained weights.

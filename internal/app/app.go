@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 	"zora/internal/cliargs"
@@ -21,6 +22,7 @@ import (
 	"zora/internal/model"
 	"zora/internal/paths"
 	"zora/internal/presets"
+	"zora/internal/quickstart"
 	"zora/internal/reports"
 	"zora/internal/runlog"
 	"zora/internal/status"
@@ -29,7 +31,51 @@ import (
 	"zora/internal/ui"
 )
 
+func guidedTrain(in *input.Reader, allowPicker bool) (string, error) {
+	var selected quickstart.Selection
+	if runtime.GOOS == "windows" && allowPicker {
+		picked, err := quickstart.Pick()
+		if err == nil {
+			selected = picked
+		} else {
+			fmt.Println("The Windows picker didn't open. You can paste paths below instead.")
+			selected = quickstart.Ask(in)
+		}
+	} else {
+		selected = quickstart.Ask(in)
+	}
+	if selected.Cancel {
+		fmt.Println("Training cancelled. No files were changed.")
+		return "", nil
+	}
+	args, err := quickstart.Preflight(selected)
+	if err != nil {
+		return "", err
+	}
+	fmt.Println("Zora will save progress in your model folder. Keep this window open.")
+	if err := llm.Run(args...); err != nil {
+		return "", err
+	}
+	if _, err := os.Stat(filepath.Join(args[1], "model.pt")); err != nil {
+		return "", fmt.Errorf("Zora did not find a saved model; check the messages above and try again")
+	}
+	fmt.Printf("Latest model saved in: %s\n", args[1])
+	return args[1], nil
+}
+
 func Run() {
+	if len(os.Args) >= 2 && (os.Args[1] == "quickstart" || os.Args[1] == "--quickstart") {
+		console.Header()
+		in := input.New(os.Stdin, os.Stdout)
+		if _, err := guidedTrain(in, len(os.Args) != 3 || os.Args[2] != "--console"); err != nil {
+			ui.Error(err)
+			os.Exit(1)
+		}
+		if !in.Done {
+			in.Ask("Press Enter to close.")
+		}
+		return
+	}
 	if len(os.Args) > 1 && strings.EqualFold(os.Args[1], "autotrain") {
 		if err := llm.Run(append([]string{"autotrain"}, os.Args[2:]...)...); err != nil {
 			ui.Error(err)
@@ -86,14 +132,12 @@ func Run() {
 		pause=true
 		switch id {
 		case "autotrain", "create":
-			folder := paths.Clean(in.Ask("Model folder: "))
-			if folder == "" || in.Done { break }
-			source := askPath()
-			if source == "" || in.Done { break }
-			if e := llm.Run("autotrain", folder, source); e != nil { ui.Error(e) } else {
+			if folder, e := guidedTrain(in, console.Interactive()); e != nil {
+				ui.Error(e)
+			} else if folder != "" {
 				activeProject, activeCheckpoint = folder, ""
 				m = nil; ids = nil
-				fmt.Println("AutoTrain finished. Model selected. Choose Use Model to generate text or Train Model to continue.")
+				fmt.Println("Choose Use Model to try the model or Train Model to continue.")
 			}
 		case "load":
 			path:=paths.Clean(in.Ask("Project folder or .pt / .zora checkpoint: "))

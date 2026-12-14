@@ -152,6 +152,17 @@ with tempfile.TemporaryDirectory() as d:
                               env=env, capture_output=True, text=True, encoding='utf-8')
     assert rejected.returncode != 0 and 'different dataset' in rejected.stderr
     assert backend.load(project / 'model.pt', 'cpu')['step'] == 62
+    source.unlink()
+    run('autotrain', project, source, '--steps', 1, '--batch', 2, '--device', 'cpu', '--threads', 2)
+    run('autotrain', project, '--steps', 1, '--batch', 2, '--device', 'cpu', '--threads', 2)
+    assert backend.load(project/'model.pt', 'cpu')['step']==64
+    lock=project/'.autotrain.lock'
+    lock.mkdir()
+    for args in (('autotrain', project), ('project-resume', project)):
+        conflicts=subprocess.run([sys.executable, str(engine), *map(str,args)], env=env, capture_output=True, text=True, encoding='utf-8')
+        assert conflicts.returncode != 0 and 'already being used' in conflicts.stderr
+    lock.rmdir()
+    assert backend.load(project/'model.pt', 'cpu')['step']==64
     print(f'AutoTrain learning verified: held-out loss {before:.3f} -> {after:.3f}; resume and source guard passed.')
 
 # A transient failure in the primary checkpoint must not abort training.

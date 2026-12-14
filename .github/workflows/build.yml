@@ -57,6 +57,17 @@ jobs:
           $output = @('clear','help','exit') | .\ZoraAITrainer.exe
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if (($output -join "`n") -notmatch 'ADVANCED COMMANDS') { throw 'Native menu test failed' }
+          $tokens = $null; $parseErrors = $null
+          [Management.Automation.Language.Parser]::ParseFile((Resolve-Path "internal/quickstart/picker.ps1").Path, [ref]$tokens, [ref]$parseErrors) | Out-Null
+          if ($parseErrors.Count -ne 0) { throw ($parseErrors | Out-String) }
+          $sample = Join-Path $env:RUNNER_TEMP 'Zora friendly sample.txt'
+          $model = Join-Path $env:RUNNER_TEMP 'Zora first model'
+          'abcabcabcabc' * 40 | Set-Content -Path $sample
+          .\ZoraAITrainer.exe autotrain $model $sample --device cpu --steps 2 --threads 2
+          if ($LASTEXITCODE -ne 0 -or !(Test-Path (Join-Path $model 'model.pt'))) { throw 'Beginner checkpoint smoke failed' }
+          Remove-Item $sample
+          .\ZoraAITrainer.exe autotrain $model --device cpu --steps 1 --threads 2
+          if ($LASTEXITCODE -ne 0) { throw 'Saved dataset resume failed' }
   native-compatibility:
     strategy:
       fail-fast: false
@@ -188,7 +199,8 @@ jobs:
           grep -F 'Model selection cleared. Saved files were not deleted.' menu-smoke.txt
           grep -F 'ADVANCED COMMANDS' menu-smoke.txt
           (cd dist && sha256sum ZoraAITrainer-* ZoraAITrainer.exe > SHA256SUMS.txt)
-      - name: Upload build artifacts
+      - name: Upload build artifacts (optional mirror)
+        continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
           name: ZoraAITrainer-all-platforms
@@ -219,7 +231,7 @@ jobs:
           x64 means regular 64-bit Intel or AMD processors. Extract the archive before running.
           Python 3.10+ and PyTorch are required for transformer training, but not the legacy trainer.
           Windows Python launcher detection is automatic. Binaries are unsigned.
-          Two-input AutoTrain with automatic architecture and device selection, checkpoint resume, held-out validation, early stopping and a learning regression test. OLED-black Model Studio, command autocomplete, separate model creation and training, active model selection, and legacy checkpoint support.
+          New: Start Training opens a two-field Windows picker, with a console fallback. Choose where to save and what to learn from. Existing projects can resume with their saved dataset even if the original file moved. Only one training process can use a project at a time. OLED-black Model Studio, command autocomplete, separate model creation and training, active model selection, and legacy checkpoint support.
           Native Windows x64 executable, menu, Go and CPU transformer regression tests plus macOS and Linux ARM CPU tests and target architecture checks passed. GPU and Windows ARM training are not certified by CI. Includes checkpoint disk-space preflight, ZIP serialization fallback, recoverable primary-save failures, optional metrics logging and NumPy dependency repair. Existing checkpoint format remains readable.
           Source commit: $SOURCE_SHA
           EOF

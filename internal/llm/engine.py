@@ -11,6 +11,7 @@ import gc
 import sys
 import tempfile
 import shutil
+from contextlib import contextmanager
 import torch
 from torch import nn
 from torch.nn import functional as F
@@ -430,30 +431,37 @@ def auto_preset(device, size):
     return 'quick'
 
 
-def autotraining(a):
-    root = Path(a.folder).expanduser().resolve()
-    source = Path(a.source).expanduser().resolve()
-    if not source.exists():
-        raise ValueError('Dataset does not exist')
-    manifest = root / 'project.json'
-    if source.is_dir() and (root == source or root.is_relative_to(source)):
-        raise ValueError('Choose a model folder outside the dataset directory')
-    # Avoid replacing an existing model or racing another AutoTrain process.
+@contextmanager
+def project_lock(root):
     root.mkdir(parents=True, exist_ok=True)
     lock = root / '.autotrain.lock'
     try:
         lock.mkdir()
     except FileExistsError as exc:
-        raise ValueError(f'AutoTrain lock exists: {lock}. Remove it only after confirming no training process is running.') from exc
+        raise ValueError(f'This model folder is already being used: {root}. Wait for the other training window. If Zora was force-closed, check that no training process is running before removing {lock.name}.') from exc
     try:
+        yield
+    finally:
+        lock.rmdir()
+
+
+def autotraining(a):
+    root = Path(a.folder).expanduser().resolve()
+    source = Path(a.source).expanduser().resolve() if a.source else None
+    manifest = root / 'project.json'
+    if source and source.is_dir() and (root == source or root.is_relative_to(source)):
+        raise ValueError('Choose a model folder outside the dataset directory')
+    if not manifest.is_file() and (source is None or not source.exists()):
+        raise ValueError('Choose an existing dataset file or folder before starting a new model.')
+    with project_lock(root):
         if manifest.exists():
             info = json.loads(manifest.read_text(encoding='utf-8'))
             if info.get('format') != 1:
                 raise ValueError('Unsupported project format')
-            if Path(info['source']).resolve() != source:
+            if source is not None and Path(info['source']).resolve() != source:
                 raise ValueError('Existing project uses a different dataset. Use a new model folder to train on that dataset.')
             if not (root / 'dataset.bin').is_file():
-                raise ValueError('Existing project is missing its prepared dataset')
+                raise ValueError('The saved dataset copy is missing. Restore dataset.bin from your backup or choose a new model folder; existing weights were left alone.')
             print('✿ AUTO | resuming existing project using its prepared dataset snapshot', flush=True)
             a.cmd = 'project-resume'
         else:
@@ -464,16 +472,26 @@ def autotraining(a):
         a.device = str(d)
         if a.steps is None and not a.minutes:
             a.steps = 1000
+        if a.threads == 0 and d.type == 'cpu':
+            available = getattr(os, 'process_cpu_count', os.cpu_count)() or 1
+            a.threads = max(1, min(8, available - 1))
         a.early_stop = 5
         a.save_every = min(a.save_every, 100)
         print(f'✿ AUTO | device {d} | model folder {root}', flush=True)
-        project(a)
-    finally:
-        lock.rmdir()
+        project_unlocked(a, root)
 
 
 def project(a):
     root=Path(a.folder).expanduser().resolve()
+    if a.cmd not in ('project-new','project-resume'):
+        return project_unlocked(a, root)
+    if a.cmd=='project-resume' and not (root/'project.json').is_file():
+        raise ValueError('Choose a saved Zora model folder with project.json.')
+    with project_lock(root):
+        return project_unlocked(a, root)
+
+
+def project_unlocked(a, root):
     manifest=root/'project.json'
     dataset=root/'dataset.bin'
     model=root/'model.pt'
@@ -486,7 +504,12 @@ def project(a):
         root.mkdir(parents=True,exist_ok=True)
         if any(p.exists() for p in (manifest,dataset,model,metrics)):
             raise ValueError('Project already exists or folder contains reserved files; choose another folder')
-        prepare(source,dataset)
+        try:
+            prepare(source,dataset)
+        except ValueError as exc:
+            if str(exc) == 'No usable data':
+                raise ValueError('No readable training text was found. Pick a nonempty .txt or .jsonl file, or extract your dataset folder first.') from exc
+            raise
         size = dataset.stat().st_size
         if a.preset == 'auto':
             a.preset = auto_preset(device_for(a.device), size)
@@ -588,7 +611,7 @@ def main():
         s.add_argument('--accumulate',type=int,default=1); s.add_argument('--lr',type=float,default=0.0003)
         s.add_argument('--save-every',type=int,default=100); s.add_argument('--log-every',type=int,default=1); training_options(s); s.set_defaults(run=project)
     s=sub.add_parser('autotrain', help='Automatically prepare, size, train or resume a model project')
-    s.add_argument('folder'); s.add_argument('source')
+    s.add_argument('folder'); s.add_argument('source', nargs='?', help='Required for a new model. Omit to reuse the saved dataset.')
     s.add_argument('--device', default='auto')
     s.add_argument('--steps', type=int, default=None)
     s.add_argument('--batch', type=int, default=0)

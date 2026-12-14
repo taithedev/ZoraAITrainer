@@ -11,7 +11,7 @@ type Command struct {
 }
 
 var commands = []Command{
-	{"01","Create Model","AutoTrain: model folder + dataset","create",[]string{"new","create"}},
+	{"01","Start Training","Choose a model folder and dataset","create",[]string{"new","create","create model","start"}},
 	{"12","AutoTrain","Same two-input automatic training","autotrain",[]string{"auto","auto train"}},
 	{"02","Train Model","Train the selected model","train",[]string{"train","fit"}},
 	{"03","Load Model","Select an existing project or checkpoint","load",[]string{"load","open"}},
