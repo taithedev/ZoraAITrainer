@@ -30,6 +30,21 @@ zora llm doctor
 
 Auto batch sizing estimates a CUDA batch and probes forward/backward memory; it is not a guarantee against later optimizer memory exhaustion. Lower batch or model size if memory runs out. CPU training uses available logical threads minus one by default; use --threads to override. CUDA uses BF16 when supported, TF32 and fused AdamW; disk-backed byte batches use contiguous buffer conversion and pinned transfers. Project metrics include real throughput, loss, ETA, VRAM allocation and held-out loss at checkpoint intervals when the dataset is large enough. These are not fabricated utilization figures. GPU utilization depends on model dimensions, data and hardware, and is not guaranteed to reach 100%. The project remains a byte-level decoder-only model trained from scratch, not pretrained fine-tuning.
 
+## Check instruction-following before sharing a model
+
+Held-out loss and perplexity measure next-byte prediction, not whether a model follows requests or produces correct code. For a trusted **transformer** checkpoint, run this from the repository with the same Python 3.10+ and PyTorch environment you use to train:
+
+```sh
+python scripts/evaluate_instructions.py --model ./my-ai/model.pt
+python -m unittest discover -s scripts -p test_evaluate_instructions.py
+```
+
+The first command generates real responses through the checked-out engine (CPU by default, greedy decoding, six cases, up to 60 seconds per case). It checks exact instructions, strict JSON and narrow Python AST fixtures without running generated code. It prints scores and the checkpoint SHA-256, not prompts, replies, or runtime logs. A missing response terminator prevents a full pass; a generation error leaves the case unscored; a nonzero exit means the smoke check did not pass. Run the same engine revision and device to compare results. If generation fails, confirm the existing model can generate with `zora llm project-generate` and that this Python environment can import PyTorch.
+
+The evaluator reads the checkpoint’s UTF-8 byte context first and skips cases that cannot fit the wrapped prompt and expected response. It reports content correctness separately from the end marker; `not_scored` and `incomplete` are not failed model scores. For a small checkpoint, add `--suite zora-instructions-compact-v1` to try three shorter cases (use the same suite for comparisons). Use only trusted checkpoints.
+
+Keep these prompts out of training data. Even 6/6 is not beta or release approval: validate on a larger private held-out suite, inspect real generations for correctness and safety, and run your platform checks. The second command tests the evaluator itself using fixtures and does not prove any trained model works. Legacy Go checkpoints are unaffected and are not accepted by this transformer evaluator.
+
 ## Transformer mode
 
 Run `zora llm setup` (or select Runtime Setup in Advanced Commands) to create an isolated CPU PyTorch and NumPy runtime with an existing Python 3.10+ installation. Python 3.12 is recommended. For GPU support, use an existing compatible environment via `ZORA_PYTHON`, or supply an official wheel index with `zora llm setup --index-url URL` on supported platforms. Intel macOS uses PyTorch 2.2.2. Existing compatible system runtimes take priority. Alternatively, install Python 3.10+ and PyTorch 2.2+ using the appropriate installation command at https://pytorch.org/get-started/locally/ (choose CUDA for a supported NVIDIA GPU). The Go executable embeds the Python engine; set `ZORA_PYTHON` to your Python executable if necessary. The legacy Go trainer requires neither Python nor PyTorch.
