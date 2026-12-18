@@ -24,8 +24,17 @@ CASES = (
     ("python-function", "python", "Write only Python code: define double(n) with one return statement returning n * 2. No Markdown.", "def double(n):\n    return n * 2"),
 )
 
+COMPACT_SUITE = "zora-instructions-compact-v1"
+COMPACT_CASES = (
+    ("exact-token", "exact", "Only say mint.", "mint"),
+    ("arithmetic", "exact", "17 + 26 =", "43"),
+    ("ordered-list", "exact", "A-Z: fig, date, lime", "date, fig, lime"),
+)
 
-def prompt_for(instruction):
+
+def prompt_for(instruction, suite=SUITE):
+    if suite == COMPACT_SUITE:
+        return f"{instruction}\nEnd: {END}\nAnswer:"
     return f"{instruction}\nEnd your answer with {END}.\nAnswer:\n"
 
 
@@ -40,11 +49,8 @@ def strict_json(text):
     return json.loads(text, object_pairs_hook=object_hook)
 
 
-def score(case, output):
+def score_content(case, answer):
     _, kind, _, expected = case
-    answer, marker, _ = output.partition(END)
-    if not marker:
-        return "missing_end_marker"
     answer = answer.strip()
     if kind == "exact":
         return "pass" if answer == expected else "incorrect_answer"
@@ -67,10 +73,36 @@ def score(case, output):
     return "unknown_case_type"
 
 
-def generate(checkpoint, case, timeout, tokens, device):
+def score(case, output):
+    answer, marker, _ = output.partition(END)
+    return {
+        "answer_result": score_content(case, answer),
+        "end_marker_present": bool(marker),
+    }
+
+
+def inspect_context(checkpoint, timeout):
+    try:
+        result = subprocess.run(
+            [sys.executable, str(ENGINE), "inspect-checkpoint", "--model", str(checkpoint)],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, stdin=subprocess.DEVNULL,
+            env={**os.environ, "PYTHONUTF8": "1"}, timeout=timeout, check=False,
+        )
+        if result.returncode == 0:
+            for line in result.stdout.decode("utf-8").splitlines():
+                if line.startswith("Architecture: "):
+                    context = json.loads(line.removeprefix("Architecture: ")).get("context")
+                    if type(context) is int and context > 0:
+                        return context
+    except (ValueError, AttributeError, OSError, subprocess.TimeoutExpired):
+        pass
+    return None
+
+
+def generate(checkpoint, case, timeout, tokens, device, suite=SUITE):
     args = [
         sys.executable, str(ENGINE), "generate", "--model", str(checkpoint),
-        "--prompt", prompt_for(case[2]), "--tokens", str(tokens),
+        "--prompt", prompt_for(case[2], suite), "--tokens", str(tokens),
         "--temperature", "0", "--seed", "42", "--device", device,
     ]
     try:
@@ -87,17 +119,47 @@ def generate(checkpoint, case, timeout, tokens, device):
     return score(case, result.stdout.decode("utf-8", errors="replace"))
 
 
-def evaluate(checkpoint, *, timeout, tokens, device, runner=generate):
-    results = [
-        {"id": case[0], "kind": case[1], "result": runner(checkpoint, case, timeout, tokens, device)}
-        for case in CASES
-    ]
-    passed = sum(case["result"] == "pass" for case in results)
+def evaluate(checkpoint, *, timeout, tokens, device, context, suite=SUITE, runner=generate):
+    results = []
+    cases = CASES if suite == SUITE else COMPACT_CASES
+    for case in cases:
+        prompt_bytes = len(prompt_for(case[2], suite).encode("utf-8"))
+        row = {"id": case[0], "kind": case[1], "prompt_bytes": prompt_bytes}
+        if context is None:
+            row["result"] = "checkpoint_context_unavailable"
+        else:
+            budget = min(tokens, max(0, context - prompt_bytes))
+            row["answer_byte_budget"] = budget
+            expected = case[3]
+            if case[1] == "json":
+                expected = json.dumps(expected, separators=(",", ":"))
+            required = len((expected + END).encode("utf-8"))
+            if prompt_bytes > context:
+                row["result"] = "prompt_exceeds_context"
+            elif budget < required:
+                row["result"] = "insufficient_answer_budget"
+            else:
+                outcome = runner(checkpoint, case, timeout, budget, device, suite)
+                if isinstance(outcome, dict):
+                    row.update(outcome)
+                    row["result"] = (
+                        row["answer_result"] if row["answer_result"] != "pass"
+                        else "pass" if row["end_marker_present"] else "missing_end_marker"
+                    )
+                else:
+                    row["result"] = outcome
+        results.append(row)
+    scored = sum("answer_result" in row for row in results)
+    passed = sum(row["result"] == "pass" for row in results)
     return {
-        "suite": SUITE, "device_requested": device, "temperature": 0, "seed": 42,
-        "max_byte_tokens": tokens, "timeout_seconds_per_case": timeout,
-        "passed": passed, "total": len(results),
-        "gate": "pass" if passed == len(results) else "fail",
+        "suite": suite, "device_requested": device, "temperature": 0, "seed": 42,
+        "checkpoint_context_bytes": context, "max_byte_tokens": tokens,
+        "timeout_seconds_per_case": timeout, "passed": passed, "total": len(results),
+        "scored": scored, "unscored": len(results) - scored,
+        "content_passed": sum(row.get("answer_result") == "pass" for row in results),
+        "end_marker_present": sum(row.get("end_marker_present") is True for row in results),
+        "gate": ("not_scored" if scored == 0 else "incomplete" if scored < len(results)
+                 else "pass" if passed == len(results) else "fail"),
         "release_ready": False, "cases": results,
     }
 
@@ -116,6 +178,7 @@ def main():
     parser.add_argument("--device", default="cpu", help="Device passed to the engine; default: cpu.")
     parser.add_argument("--tokens", type=int, default=96, help="Maximum byte tokens per answer; default: 96.")
     parser.add_argument("--timeout", type=float, default=60, help="Timeout per answer in seconds; default: 60.")
+    parser.add_argument("--suite", choices=(SUITE, COMPACT_SUITE), default=SUITE)
     args = parser.parse_args()
     if not 1 <= args.tokens <= 512 or not math.isfinite(args.timeout) or not 0 < args.timeout <= 300:
         parser.error("tokens must be 1–512 and timeout must be greater than 0 and at most 300 seconds")
@@ -126,7 +189,9 @@ def main():
         parser.error("trainer sources are required; internal/llm/engine.py not found")
     try:
         before = sha256(checkpoint)
-        report = evaluate(checkpoint, timeout=args.timeout, tokens=args.tokens, device=args.device)
+        context = inspect_context(checkpoint, args.timeout)
+        report = evaluate(checkpoint, timeout=args.timeout, tokens=args.tokens, device=args.device,
+                          context=context, suite=args.suite)
         after = sha256(checkpoint)
     except OSError as exc:
         parser.exit(2, f"Checkpoint could not be read: {exc}\n")
